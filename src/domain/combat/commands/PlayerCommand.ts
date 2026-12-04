@@ -1,0 +1,12 @@
+export type CombatantId = string;
+export type HorizontalInput = -1 | 0 | 1;
+
+export interface PlayerCommand {
+  readonly horizontal: HorizontalInput;
+}
+
+export type PlayerCommands = ReadonlyMap<CombatantId, PlayerCommand>;
+
+export const NEUTRAL_COMMAND: PlayerCommand = Object.freeze({
+  horizontal: 0,
+});
