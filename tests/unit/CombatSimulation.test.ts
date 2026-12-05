@@ -7,13 +7,21 @@ import {
 } from "../../src/domain/combat/simulation/CombatSimulation.ts";
 import { FixedStepClock } from "../../src/domain/combat/simulation/FixedStepClock.ts";
 import { BASIC_NEUTRAL_ATTACK } from "../../src/content/moves/basicNeutralAttack.ts";
+import type { ImpactReactionDefinition } from "../../src/domain/combat/actions/ImpactReaction.ts";
 import type { NeutralAttackDefinition } from "../../src/domain/combat/actions/NeutralAttackDefinition.ts";
 import type {
   CombatantId,
   PlayerCommand,
 } from "../../src/domain/combat/commands/PlayerCommand.ts";
+import type { ShieldConfig } from "../../src/domain/combat/model/Shield.ts";
 
 const bounds = { minX: 0, maxX: 100 };
+const DEFAULT_TEST_SHIELD: ShieldConfig = {
+  maxResistance: 60,
+  recoveryDelayTicks: 2,
+  recoveryPerTick: 3,
+  breakStunTicks: 4,
+};
 
 function createSimulation(
   firstX = 30,
@@ -22,10 +30,22 @@ function createSimulation(
   firstAttack: NeutralAttackDefinition = BASIC_NEUTRAL_ATTACK,
   secondAttack: NeutralAttackDefinition = firstAttack,
   maxHealth = 100,
+  options: {
+    readonly secondShield?: ShieldConfig;
+    readonly secondCanBeAerialLaunched?: boolean;
+  } = {},
 ): CombatSimulation {
   return new CombatSimulation(bounds, [
     participant("player-one", firstX, moveSpeed, firstAttack, maxHealth),
-    participant("player-two", secondX, moveSpeed, secondAttack, maxHealth),
+    participant(
+      "player-two",
+      secondX,
+      moveSpeed,
+      secondAttack,
+      maxHealth,
+      options.secondShield,
+      options.secondCanBeAerialLaunched,
+    ),
   ]);
 }
 
@@ -35,6 +55,8 @@ function participant(
   moveSpeed: number,
   neutralAttack: NeutralAttackDefinition,
   maxHealth = 100,
+  shield: ShieldConfig = DEFAULT_TEST_SHIELD,
+  canBeAerialLaunched = true,
 ): CombatSimulationParticipant {
   return {
     combatant: {
@@ -44,6 +66,8 @@ function participant(
       hurtbox: { halfWidth: 8 },
       moveSpeed,
       maxHealth,
+      shield,
+      capabilities: { canBeAerialLaunched },
     },
     neutralAttack,
   };
@@ -52,7 +76,13 @@ function participant(
 function attack(
   overrides: Partial<NeutralAttackDefinition> = {},
 ): NeutralAttackDefinition {
-  return { ...BASIC_NEUTRAL_ATTACK, ...overrides };
+  return { ...BASIC_NEUTRAL_ATTACK, hitstopTicks: 0, ...overrides };
+}
+
+function reaction(
+  overrides: Partial<ImpactReactionDefinition> = {},
+): ImpactReactionDefinition {
+  return { ...BASIC_NEUTRAL_ATTACK.reaction, ...overrides };
 }
 
 function centerPositions(snapshot: CombatSimulationSnapshot): number[] {
@@ -64,15 +94,25 @@ function commands(
   second: -1 | 0 | 1,
   firstAttack = false,
   secondAttack = false,
+  firstBlock = false,
+  secondBlock = false,
 ): ReadonlyMap<CombatantId, PlayerCommand> {
   return new Map([
     [
       "player-one",
-      { horizontal: first, neutralAttackPressed: firstAttack },
+      {
+        horizontal: first,
+        neutralAttackPressed: firstAttack,
+        blockHeld: firstBlock,
+      },
     ],
     [
       "player-two",
-      { horizontal: second, neutralAttackPressed: secondAttack },
+      {
+        horizontal: second,
+        neutralAttackPressed: secondAttack,
+        blockHeld: secondBlock,
+      },
     ],
   ]);
 }
@@ -108,6 +148,8 @@ test("a neutral attack damages the target only during its active window", () => 
       targetId: "player-two",
       damage: 18,
       targetHealthRemaining: 82,
+      reactionType: "ground-push",
+      hitstopTicks: 0,
     },
   ]);
   assert.equal(simulation.snapshot().combatants[1].currentHealth, 82);
@@ -167,7 +209,7 @@ test("an active attack hits at most its configured number of times", () => {
       activeTicks: 4,
       recoveryTicks: 0,
       maxHitsPerActivation: 1,
-      knockbackSpeed: 1,
+      reaction: reaction({ knockbackSpeed: 1 }),
     }),
   );
 
@@ -187,7 +229,7 @@ test("an explicitly configured multi-hit attack can hit again during its active 
       activeTicks: 3,
       recoveryTicks: 0,
       maxHitsPerActivation: 2,
-      knockbackSpeed: 1,
+      reaction: reaction({ knockbackSpeed: 1 }),
     }),
   );
 
@@ -201,8 +243,7 @@ test("a hit interrupts attacks and applies simulation-controlled knockback", () 
     startupTicks: 0,
     activeTicks: 2,
     recoveryTicks: 2,
-    hitstunTicks: 2,
-    knockbackSpeed: 60,
+    reaction: reaction({ hitstunTicks: 2, knockbackSpeed: 60 }),
   });
   const simulation = createSimulation(
     30,
@@ -214,6 +255,10 @@ test("a hit interrupts attacks and applies simulation-controlled knockback", () 
 
   const trades = simulation.step(commands(0, 0, true, true));
   assert.equal(trades.length, 2);
+  assert.equal(trades[0]?.type, "attack-hit");
+  if (trades[0]?.type === "attack-hit") {
+    assert.equal(trades[0].reactionType, "ground-push");
+  }
   assert.equal(simulation.snapshot().combatants[0].hitstunTicksRemaining, 2);
   assert.equal(simulation.snapshot().combatants[1].hitstunTicksRemaining, 2);
 
@@ -244,6 +289,181 @@ test("health is clamped at zero and marks the combatant defeated", () => {
   assert.equal(simulation.snapshot().combatants[1].isDefeated, true);
   assert.deepEqual(simulation.step(), []);
   assert.equal(simulation.snapshot().combatants[1].currentHealth, 0);
+});
+
+test("a front-facing block absorbs an attack with shield resistance", () => {
+  const attackDefinition = attack({
+    startupTicks: 0,
+    activeTicks: 1,
+    recoveryTicks: 0,
+  });
+  const simulation = createSimulation(30, 70, 60, attackDefinition);
+
+  assert.deepEqual(
+    simulation.step(commands(0, 0, true, false, false, true)),
+    [
+      {
+        type: "attack-blocked",
+        attackerId: "player-one",
+        targetId: "player-two",
+        shieldDamage: 18,
+        shieldResistanceRemaining: 42,
+        hitstopTicks: 0,
+      },
+    ],
+  );
+  const [target] = simulation.snapshot().combatants.slice(1);
+  assert.equal(target.currentHealth, 100);
+  assert.equal(target.shield.currentResistance, 42);
+  assert.equal(target.isGuarding, true);
+});
+
+test("a block does not protect from behind and the hit leaves shield resistance intact", () => {
+  const attackDefinition = attack({
+    startupTicks: 0,
+    activeTicks: 1,
+    recoveryTicks: 0,
+  });
+  const simulation = createSimulation(30, 70, 60, attackDefinition);
+
+  simulation.step(commands(0, 1));
+  assert.equal(simulation.snapshot().combatants[1].facing, 1);
+  const hit = simulation.step(commands(0, 0, true, false, false, true));
+
+  assert.equal(hit[0]?.type, "attack-hit");
+  assert.equal(simulation.snapshot().combatants[1].currentHealth, 82);
+  assert.equal(simulation.snapshot().combatants[1].shield.currentResistance, 60);
+});
+
+test("shield resistance changes only on blocked impacts and recovers after its delay", () => {
+  const attackDefinition = attack({
+    startupTicks: 0,
+    activeTicks: 1,
+    recoveryTicks: 0,
+  });
+  const simulation = createSimulation(30, 70, 60, attackDefinition);
+
+  simulation.step(commands(0, 0, false, false, false, true));
+  assert.equal(simulation.snapshot().combatants[1].shield.currentResistance, 60);
+
+  simulation.step(commands(0, 0, true, false, false, true));
+  assert.equal(simulation.snapshot().combatants[1].shield.currentResistance, 42);
+
+  simulation.step(commands(0, 0, false, false, false, true));
+  simulation.step(commands(0, 0, false, false, false, true));
+  assert.equal(simulation.snapshot().combatants[1].shield.currentResistance, 42);
+  simulation.step(commands(0, 0, false, false, false, true));
+  assert.equal(simulation.snapshot().combatants[1].shield.currentResistance, 45);
+});
+
+test("shield break stuns the defender and leaves it vulnerable until recovery", () => {
+  const attackDefinition = attack({
+    startupTicks: 0,
+    activeTicks: 2,
+    recoveryTicks: 1,
+    maxHitsPerActivation: 2,
+    shieldDamage: 10,
+  });
+  const simulation = createSimulation(
+    30,
+    70,
+    60,
+    attackDefinition,
+    attackDefinition,
+    100,
+    {
+      secondShield: {
+        maxResistance: 18,
+        recoveryDelayTicks: 5,
+        recoveryPerTick: 1,
+        breakStunTicks: 4,
+      },
+    },
+  );
+
+  simulation.step(commands(0, 0, true, false, false, true));
+  const breakEvents = simulation.step(commands(0, 0, false, false, false, true));
+
+  assert.deepEqual(breakEvents, [
+    {
+      type: "shield-break",
+      attackerId: "player-one",
+      targetId: "player-two",
+      shieldDamage: 10,
+      hitstopTicks: 0,
+      stunTicks: 4,
+    },
+  ]);
+  assert.equal(simulation.snapshot().combatants[1].shield.isBroken, true);
+  assert.equal(simulation.snapshot().combatants[1].reactionType, "shield-break");
+  assert.equal(simulation.snapshot().combatants[1].isGuarding, false);
+
+  simulation.step(commands(0, 0, false, false, false, true));
+  const hitWhileBroken = simulation.step(
+    commands(0, 0, true, false, false, true),
+  );
+  assert.equal(hitWhileBroken[0]?.type, "attack-hit");
+  assert.equal(simulation.snapshot().combatants[1].currentHealth, 82);
+});
+
+test("impact data requests an aerial launch only when the target supports it", () => {
+  const aerialAttack = attack({
+    startupTicks: 0,
+    activeTicks: 1,
+    recoveryTicks: 0,
+    reaction: reaction({ type: "aerial-launch" }),
+  });
+  const capableTarget = createSimulation(30, 70, 60, aerialAttack);
+  const incapableTarget = createSimulation(
+    30,
+    70,
+    60,
+    aerialAttack,
+    aerialAttack,
+    100,
+    { secondCanBeAerialLaunched: false },
+  );
+
+  const aerialHit = capableTarget.step(commands(0, 0, true));
+  const groundedHit = incapableTarget.step(commands(0, 0, true));
+
+  assert.equal(aerialHit[0]?.type, "attack-hit");
+  assert.equal(
+    capableTarget.snapshot().combatants[1].reactionType,
+    "aerial-launch",
+  );
+  assert.equal(groundedHit[0]?.type, "attack-hit");
+  assert.equal(
+    incapableTarget.snapshot().combatants[1].reactionType,
+    "ground-push",
+  );
+});
+
+test("hitstop freezes combat simulation ticks while the fixed clock continues", () => {
+  const attackDefinition = attack({
+    startupTicks: 0,
+    activeTicks: 1,
+    recoveryTicks: 0,
+    hitstopTicks: 3,
+  });
+  const simulation = createSimulation(30, 70, 60, attackDefinition);
+  const hit = simulation.step(commands(0, 0, true));
+
+  assert.equal(hit[0]?.type, "attack-hit");
+  assert.equal(simulation.snapshot().hitstopTicksRemaining, 3);
+  const positionDuringHitstop = simulation.snapshot().combatants[0].centerX;
+
+  for (let tick = 0; tick < 3; tick += 1) {
+    assert.deepEqual(simulation.step(commands(1, 0)), []);
+    assert.equal(
+      simulation.snapshot().combatants[0].centerX,
+      positionDuringHitstop,
+    );
+  }
+  assert.equal(simulation.snapshot().hitstopTicksRemaining, 0);
+
+  simulation.step(commands(1, 0));
+  assert.equal(simulation.snapshot().combatants[0].centerX, 31);
 });
 
 test("the fixed-step clock advances the simulation independently of frame rate", () => {
@@ -315,7 +535,7 @@ test("missing commands leave a combatant stationary", () => {
     new Map([
       [
         "player-one",
-        { horizontal: 1, neutralAttackPressed: false },
+        { horizontal: 1, neutralAttackPressed: false, blockHeld: false },
       ],
     ]),
   );
@@ -330,7 +550,10 @@ test("commands for an unknown combatant are rejected", () => {
     () =>
       simulation.step(
         new Map([
-          ["unknown", { horizontal: 1, neutralAttackPressed: false }],
+          [
+            "unknown",
+            { horizontal: 1, neutralAttackPressed: false, blockHeld: false },
+          ],
         ]),
       ),
     RangeError,

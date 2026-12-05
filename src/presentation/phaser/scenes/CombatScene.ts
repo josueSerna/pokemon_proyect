@@ -4,11 +4,14 @@ import {
   CombatSimulation,
   type ActiveHitboxSnapshot,
   type AttackHitEvent,
+  type CombatEvent,
+  type CombatSimulationSnapshot,
 } from "../../../domain/combat/simulation/CombatSimulation.ts";
 import { FixedStepClock } from "../../../domain/combat/simulation/FixedStepClock.ts";
 import type { WorldBounds } from "../../../domain/combat/model/WorldBounds.ts";
 import { KeyboardCommandSource } from "../../../infrastructure/input/KeyboardCommandSource.ts";
 import { HealthBarView } from "../hud/HealthBarView.ts";
+import { ShieldBarView } from "../hud/ShieldBarView.ts";
 
 const PLAYER_ONE_ID = "player-one";
 const PLAYER_TWO_ID = "player-two";
@@ -31,8 +34,12 @@ export class CombatScene extends Phaser.Scene {
   private playerTwoLabel!: Phaser.GameObjects.Text;
   private playerOneHealth!: HealthBarView;
   private playerTwoHealth!: HealthBarView;
+  private playerOneShield!: ShieldBarView;
+  private playerTwoShield!: ShieldBarView;
   private playerOneAttackVisual!: Phaser.GameObjects.Rectangle;
   private playerTwoAttackVisual!: Phaser.GameObjects.Rectangle;
+  private playerOneGuardVisual!: Phaser.GameObjects.Rectangle;
+  private playerTwoGuardVisual!: Phaser.GameObjects.Rectangle;
 
   constructor() {
     super("combat");
@@ -53,6 +60,13 @@ export class CombatScene extends Phaser.Scene {
           hurtbox: { halfWidth: 24 },
           moveSpeed: 300,
           maxHealth: MAX_HEALTH,
+          shield: {
+            maxResistance: 60,
+            recoveryDelayTicks: 45,
+            recoveryPerTick: 1,
+            breakStunTicks: 45,
+          },
+          capabilities: { canBeAerialLaunched: true },
         },
         neutralAttack: BASIC_NEUTRAL_ATTACK,
       },
@@ -64,6 +78,13 @@ export class CombatScene extends Phaser.Scene {
           hurtbox: { halfWidth: 24 },
           moveSpeed: 300,
           maxHealth: MAX_HEALTH,
+          shield: {
+            maxResistance: 60,
+            recoveryDelayTicks: 45,
+            recoveryPerTick: 1,
+            breakStunTicks: 45,
+          },
+          capabilities: { canBeAerialLaunched: true },
         },
         neutralAttack: BASIC_NEUTRAL_ATTACK,
       },
@@ -84,13 +105,21 @@ export class CombatScene extends Phaser.Scene {
   }
 
   update(_time: number, delta: number): void {
-    const hitEvents: AttackHitEvent[] = [];
+    const combatEvents: CombatEvent[] = [];
     this.clock.advance(delta, () => {
-      hitEvents.push(...this.simulation.step(this.commandSource.readCommands()));
+      combatEvents.push(
+        ...this.simulation.step(this.commandSource.readCommands()),
+      );
     });
 
-    for (const event of hitEvents) {
-      this.showHitFeedback(event);
+    for (const event of combatEvents) {
+      if (event.type === "attack-hit") {
+        this.showHitFeedback(event);
+      } else if (event.type === "attack-blocked") {
+        this.showBlockFeedback(event);
+      } else {
+        this.showShieldBreakFeedback(event);
+      }
     }
     this.renderSimulation();
   }
@@ -135,6 +164,21 @@ export class CombatScene extends Phaser.Scene {
       PLAYER_TWO_COLOR,
       true,
     );
+    this.playerOneShield = new ShieldBarView(
+      this,
+      STAGE_BOUNDS.minX + 8,
+      164,
+      300,
+      "ESCUDO JUGADOR 1",
+    );
+    this.playerTwoShield = new ShieldBarView(
+      this,
+      STAGE_BOUNDS.maxX - 308,
+      164,
+      300,
+      "ESCUDO JUGADOR 2",
+      true,
+    );
   }
 
   private createCombatants(): void {
@@ -143,6 +187,12 @@ export class CombatScene extends Phaser.Scene {
       .setVisible(false);
     this.playerTwoAttackVisual = this.add
       .rectangle(0, 0, 1, 44, 0xfacc15, 0.55)
+      .setVisible(false);
+    this.playerOneGuardVisual = this.add
+      .rectangle(0, 0, 12, 72, 0x67e8f9, 0.65)
+      .setVisible(false);
+    this.playerTwoGuardVisual = this.add
+      .rectangle(0, 0, 12, 72, 0x67e8f9, 0.65)
       .setVisible(false);
     this.playerOne = this.add.rectangle(
       0,
@@ -195,8 +245,33 @@ export class CombatScene extends Phaser.Scene {
       playerTwo.currentHealth,
       playerTwo.maxHealth,
     );
+    this.playerOneShield.update(
+      playerOne.shield.currentResistance,
+      playerOne.shield.maxResistance,
+      playerOne.shield.isBroken,
+    );
+    this.playerTwoShield.update(
+      playerTwo.shield.currentResistance,
+      playerTwo.shield.maxResistance,
+      playerTwo.shield.isBroken,
+    );
+    this.renderGuardVisual(this.playerOneGuardVisual, playerOne);
+    this.renderGuardVisual(this.playerTwoGuardVisual, playerTwo);
 
     this.renderAttackHitboxes(snapshot.activeHitboxes);
+  }
+
+  private renderGuardVisual(
+    visual: Phaser.GameObjects.Rectangle,
+    combatant: CombatSimulationSnapshot["combatants"][number],
+  ): void {
+    visual
+      .setPosition(
+        combatant.centerX +
+          combatant.facing * (combatant.halfWidth + 8),
+        FLOOR_Y - PLAYER_HEIGHT / 2,
+      )
+      .setVisible(combatant.isGuarding);
   }
 
   private renderAttackHitboxes(
@@ -256,5 +331,61 @@ export class CombatScene extends Phaser.Scene {
         hitLabel.destroy();
       },
     });
+    this.showHitstopFeedback(event.hitstopTicks);
+  }
+
+  private showBlockFeedback(event: Extract<CombatEvent, { type: "attack-blocked" }>): void {
+    const target = this.getCombatantView(event.targetId);
+    const label = this.add
+      .text(target.x, target.y - PLAYER_HEIGHT / 2 - 16, "¡BLOQUEO!", {
+        color: "#67e8f9",
+        fontFamily: "Arial, sans-serif",
+        fontSize: "18px",
+        fontStyle: "bold",
+      })
+      .setOrigin(0.5);
+    this.tweens.add({
+      targets: label,
+      alpha: 0,
+      y: "-=24",
+      duration: 450,
+      onComplete: () => label.destroy(),
+    });
+    this.showHitstopFeedback(event.hitstopTicks);
+  }
+
+  private showShieldBreakFeedback(
+    event: Extract<CombatEvent, { type: "shield-break" }>,
+  ): void {
+    const target = this.getCombatantView(event.targetId);
+    const label = this.add
+      .text(target.x, target.y - PLAYER_HEIGHT / 2 - 16, "¡ESCUDO ROTO!", {
+        color: "#fca5a5",
+        fontFamily: "Arial, sans-serif",
+        fontSize: "18px",
+        fontStyle: "bold",
+      })
+      .setOrigin(0.5);
+    this.tweens.add({
+      targets: label,
+      alpha: 0,
+      y: "-=24",
+      duration: 650,
+      onComplete: () => label.destroy(),
+    });
+    this.showHitstopFeedback(event.hitstopTicks);
+  }
+
+  private getCombatantView(combatantId: string): Phaser.GameObjects.Rectangle {
+    return combatantId === PLAYER_ONE_ID ? this.playerOne : this.playerTwo;
+  }
+
+  private showHitstopFeedback(durationTicks: number): void {
+    if (durationTicks > 0) {
+      this.cameras.main.shake(
+        Math.max(50, (durationTicks * 1000) / 60),
+        0.004,
+      );
+    }
   }
 }

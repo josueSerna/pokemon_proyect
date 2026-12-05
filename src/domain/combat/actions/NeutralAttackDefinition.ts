@@ -1,12 +1,15 @@
+import type { ImpactReactionDefinition } from "./ImpactReaction.ts";
+
 export interface NeutralAttackDefinition {
   readonly damage: number;
+  readonly shieldDamage: number;
   readonly startupTicks: number;
   readonly activeTicks: number;
   readonly recoveryTicks: number;
   readonly hitboxReach: number;
   readonly maxHitsPerActivation: number;
-  readonly hitstunTicks: number;
-  readonly knockbackSpeed: number;
+  readonly hitstopTicks: number;
+  readonly reaction: ImpactReactionDefinition;
 }
 
 export type AttackPhase = "startup" | "active" | "recovery";
@@ -16,6 +19,9 @@ export function validateNeutralAttackDefinition(
 ): void {
   if (!Number.isFinite(attack.damage) || attack.damage <= 0) {
     throw new RangeError("Attack damage must be finite and positive.");
+  }
+  if (!Number.isFinite(attack.shieldDamage) || attack.shieldDamage <= 0) {
+    throw new RangeError("Shield damage must be finite and positive.");
   }
   if (!Number.isInteger(attack.startupTicks) || attack.startupTicks < 0) {
     throw new RangeError("Attack startup must be a non-negative integer number of ticks.");
@@ -35,10 +41,25 @@ export function validateNeutralAttackDefinition(
   ) {
     throw new RangeError("Maximum hits per activation must be a positive integer.");
   }
-  if (!Number.isInteger(attack.hitstunTicks) || attack.hitstunTicks <= 0) {
+  if (!Number.isInteger(attack.hitstopTicks) || attack.hitstopTicks < 0) {
+    throw new RangeError("Hitstop duration must be a non-negative integer number of ticks.");
+  }
+  if (
+    attack.reaction.type !== "ground-push" &&
+    attack.reaction.type !== "aerial-launch"
+  ) {
+    throw new TypeError("Attack reaction type is invalid.");
+  }
+  if (
+    !Number.isInteger(attack.reaction.hitstunTicks) ||
+    attack.reaction.hitstunTicks <= 0
+  ) {
     throw new RangeError("Hitstun duration must be a positive number of ticks.");
   }
-  if (!Number.isFinite(attack.knockbackSpeed) || attack.knockbackSpeed <= 0) {
+  if (
+    !Number.isFinite(attack.reaction.knockbackSpeed) ||
+    attack.reaction.knockbackSpeed <= 0
+  ) {
     throw new RangeError("Knockback speed must be finite and positive.");
   }
 }

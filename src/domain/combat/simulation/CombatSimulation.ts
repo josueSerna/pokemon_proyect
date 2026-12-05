@@ -9,6 +9,7 @@ import {
   validateNeutralAttackDefinition,
   type NeutralAttackDefinition,
 } from "../actions/NeutralAttackDefinition.ts";
+import type { ImpactReactionType } from "../actions/ImpactReaction.ts";
 import {
   createHorizontalHitbox,
   overlapsHurtbox,
@@ -43,10 +44,33 @@ export interface AttackHitEvent {
   readonly targetId: CombatantId;
   readonly damage: number;
   readonly targetHealthRemaining: number;
+  readonly reactionType: ImpactReactionType;
+  readonly hitstopTicks: number;
 }
+
+export interface AttackBlockedEvent {
+  readonly type: "attack-blocked";
+  readonly attackerId: CombatantId;
+  readonly targetId: CombatantId;
+  readonly shieldDamage: number;
+  readonly shieldResistanceRemaining: number;
+  readonly hitstopTicks: number;
+}
+
+export interface ShieldBreakEvent {
+  readonly type: "shield-break";
+  readonly attackerId: CombatantId;
+  readonly targetId: CombatantId;
+  readonly shieldDamage: number;
+  readonly hitstopTicks: number;
+  readonly stunTicks: number;
+}
+
+export type CombatEvent = AttackHitEvent | AttackBlockedEvent | ShieldBreakEvent;
 
 export interface CombatSimulationSnapshot {
   readonly tickNumber: number;
+  readonly hitstopTicksRemaining: number;
   readonly combatants: readonly CombatantSnapshot[];
   readonly activeHitboxes: readonly ActiveHitboxSnapshot[];
 }
@@ -71,6 +95,7 @@ export class CombatSimulation {
   private readonly activeAttacks = new Map<CombatantId, ActiveAttack>();
   private activeHitboxes: readonly ActiveHitboxSnapshot[] = [];
   private completedTicks = 0;
+  private hitstopTicksRemaining = 0;
 
   constructor(
     bounds: WorldBounds,
@@ -100,8 +125,8 @@ export class CombatSimulation {
     this.bounds = Object.freeze({ minX: bounds.minX, maxX: bounds.maxX });
     this.combatants = [firstCombatant, secondCombatant];
     this.neutralAttacks = new Map([
-      [firstCombatant.id, Object.freeze({ ...first.neutralAttack })],
-      [secondCombatant.id, Object.freeze({ ...second.neutralAttack })],
+      [firstCombatant.id, freezeAttackDefinition(first.neutralAttack)],
+      [secondCombatant.id, freezeAttackDefinition(second.neutralAttack)],
     ]);
 
     if (
@@ -119,10 +144,18 @@ export class CombatSimulation {
     );
   }
 
-  step(commands: PlayerCommands = new Map()): readonly AttackHitEvent[] {
+  step(commands: PlayerCommands = new Map()): readonly CombatEvent[] {
     this.validateCommands(commands);
+
+    if (this.hitstopTicksRemaining > 0) {
+      this.hitstopTicksRemaining -= 1;
+      this.completedTicks += 1;
+      return [];
+    }
+
     this.activeHitboxes = [];
-    this.updateFacing();
+    this.advanceShieldRecovery();
+    this.updateCombatantCommands(commands);
     this.startAttacks(commands);
     const previousCenterX = this.capturePositions();
     this.moveCombatants(commands);
@@ -139,6 +172,7 @@ export class CombatSimulation {
   snapshot(): CombatSimulationSnapshot {
     return {
       tickNumber: this.completedTicks,
+      hitstopTicksRemaining: this.hitstopTicksRemaining,
       combatants: this.combatants.map((combatant) => combatant.snapshot()),
       activeHitboxes: this.activeHitboxes.map((hitbox) => ({
         attackerId: hitbox.attackerId,
@@ -147,23 +181,36 @@ export class CombatSimulation {
     };
   }
 
+  private advanceShieldRecovery(): void {
+    for (const combatant of this.combatants) {
+      if (!combatant.isDefeated) {
+        combatant.advanceShieldRecovery();
+      }
+    }
+  }
+
+  private updateCombatantCommands(commands: PlayerCommands): void {
+    for (const combatant of this.combatants) {
+      const command = commands.get(combatant.id) ?? NEUTRAL_COMMAND;
+      combatant.setBlockHeld(command.blockHeld);
+
+      if (
+        command.horizontal !== 0 &&
+        !combatant.isDefeated &&
+        !combatant.isInHitstun &&
+        !this.activeAttacks.has(combatant.id)
+      ) {
+        combatant.setFacing(command.horizontal);
+      }
+    }
+  }
+
   private createCombatant(config: CombatantConfig, bounds: WorldBounds): Combatant {
     return new Combatant(
       config,
       bounds.minX + config.halfWidth,
       bounds.maxX - config.halfWidth,
     );
-  }
-
-  private updateFacing(): void {
-    const [first, second] = this.combatants;
-
-    if (!first.isDefeated && !this.activeAttacks.has(first.id)) {
-      first.setFacing(second.centerX >= first.centerX ? 1 : -1);
-    }
-    if (!second.isDefeated && !this.activeAttacks.has(second.id)) {
-      second.setFacing(first.centerX >= second.centerX ? 1 : -1);
-    }
   }
 
   private startAttacks(commands: PlayerCommands): void {
@@ -281,16 +328,51 @@ export class CombatSimulation {
     return candidates;
   }
 
-  private applyHits(candidates: readonly HitCandidate[]): AttackHitEvent[] {
-    const events: AttackHitEvent[] = [];
+  private applyHits(candidates: readonly HitCandidate[]): CombatEvent[] {
+    const events: CombatEvent[] = [];
 
     for (const { attacker, target, attack } of candidates) {
+      if (this.isBlockedBy(target, attacker)) {
+        const shieldBroke = target.takeShieldDamage(
+          attack.definition.shieldDamage,
+        );
+        this.startHitstop(attack.definition.hitstopTicks);
+
+        if (shieldBroke) {
+          this.activeAttacks.delete(target.id);
+          target.startShieldBreakReaction(target.shieldBreakStunTicks);
+          events.push({
+            type: "shield-break",
+            attackerId: attacker.id,
+            targetId: target.id,
+            shieldDamage: attack.definition.shieldDamage,
+            hitstopTicks: attack.definition.hitstopTicks,
+            stunTicks: target.shieldBreakStunTicks,
+          });
+        } else {
+          events.push({
+            type: "attack-blocked",
+            attackerId: attacker.id,
+            targetId: target.id,
+            shieldDamage: attack.definition.shieldDamage,
+            shieldResistanceRemaining: target.shieldResistance,
+            hitstopTicks: attack.definition.hitstopTicks,
+          });
+        }
+        continue;
+      }
+
       const damage = target.takeDamage(attack.definition.damage);
       if (damage === 0) {
         continue;
       }
 
       this.activeAttacks.delete(target.id);
+      const reaction = attack.definition.reaction;
+      const reactionType: ImpactReactionType =
+        reaction.type === "aerial-launch" && !target.canBeAerialLaunched
+          ? "ground-push"
+          : reaction.type;
       const knockbackDirection =
         target.centerX === attacker.centerX
           ? attack.direction
@@ -298,20 +380,41 @@ export class CombatSimulation {
             ? 1
             : -1;
       target.startHitReaction(
+        reactionType,
         knockbackDirection,
-        attack.definition.knockbackSpeed,
-        attack.definition.hitstunTicks,
+        reaction.knockbackSpeed,
+        reaction.hitstunTicks,
       );
+      this.startHitstop(attack.definition.hitstopTicks);
       events.push({
         type: "attack-hit",
         attackerId: attacker.id,
         targetId: target.id,
         damage,
         targetHealthRemaining: target.currentHealth,
+        reactionType,
+        hitstopTicks: attack.definition.hitstopTicks,
       });
     }
 
     return events;
+  }
+
+  private isBlockedBy(target: Combatant, attacker: Combatant): boolean {
+    if (!target.isGuarding) {
+      return false;
+    }
+
+    const incomingDirection: FacingDirection =
+      attacker.centerX < target.centerX ? -1 : 1;
+    return target.facing === incomingDirection;
+  }
+
+  private startHitstop(durationTicks: number): void {
+    this.hitstopTicksRemaining = Math.max(
+      this.hitstopTicksRemaining,
+      durationTicks,
+    );
   }
 
   private advanceAttacks(): void {
@@ -343,10 +446,21 @@ export class CombatSimulation {
         (command.horizontal !== -1 &&
           command.horizontal !== 0 &&
           command.horizontal !== 1) ||
-        typeof command.neutralAttackPressed !== "boolean"
+        typeof command.neutralAttackPressed !== "boolean" ||
+        typeof command.blockHeld !== "boolean"
       ) {
         throw new TypeError(`Invalid command for combatant: ${combatantId}`);
       }
     }
+
   }
+}
+
+function freezeAttackDefinition(
+  definition: NeutralAttackDefinition,
+): NeutralAttackDefinition {
+  return Object.freeze({
+    ...definition,
+    reaction: Object.freeze({ ...definition.reaction }),
+  });
 }
