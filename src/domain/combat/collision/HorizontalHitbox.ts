@@ -1,30 +1,34 @@
-export interface HorizontalHitboxBounds {
+import type { RelativeBoxConfig } from "../model/Hurtbox.ts";
+
+export interface BoxBounds {
   readonly minX: number;
   readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
 }
 
-export function createHorizontalHitbox(
+export function createOrientedBoxBounds(
   centerX: number,
-  bodyHalfWidth: number,
-  direction: -1 | 1,
-  reach: number,
-): HorizontalHitboxBounds {
-  const bodyEdge = centerX + direction * bodyHalfWidth;
-  const farEdge = bodyEdge + direction * reach;
+  verticalPosition: number,
+  facing: -1 | 1,
+  box: RelativeBoxConfig,
+): BoxBounds {
+  const boxCenterX = centerX + facing * box.offsetX;
+  const boxCenterY = verticalPosition + box.offsetY;
 
   return {
-    minX: Math.min(bodyEdge, farEdge),
-    maxX: Math.max(bodyEdge, farEdge),
+    minX: boxCenterX - box.width / 2,
+    maxX: boxCenterX + box.width / 2,
+    minY: boxCenterY - box.height / 2,
+    maxY: boxCenterY + box.height / 2,
   };
 }
 
-export function overlapsHurtbox(
-  hitbox: HorizontalHitboxBounds,
-  hurtboxCenterX: number,
-  hurtboxHalfWidth: number,
-): boolean {
-  const hurtboxMinX = hurtboxCenterX - hurtboxHalfWidth;
-  const hurtboxMaxX = hurtboxCenterX + hurtboxHalfWidth;
-
-  return hitbox.maxX > hurtboxMinX && hitbox.minX < hurtboxMaxX;
+export function overlapsBoxes(first: BoxBounds, second: BoxBounds): boolean {
+  return (
+    first.maxX > second.minX &&
+    first.minX < second.maxX &&
+    first.maxY > second.minY &&
+    first.minY < second.maxY
+  );
 }

@@ -10,8 +10,10 @@ const DOUBLE_TAP_WINDOW_MS = 250;
 export class KeyboardCommandSource {
   private readonly playerOneLeft: Phaser.Input.Keyboard.Key;
   private readonly playerOneRight: Phaser.Input.Keyboard.Key;
+  private readonly playerOneCrouch: Phaser.Input.Keyboard.Key;
   private readonly playerTwoLeft: Phaser.Input.Keyboard.Key;
   private readonly playerTwoRight: Phaser.Input.Keyboard.Key;
+  private readonly playerTwoCrouch: Phaser.Input.Keyboard.Key;
   private readonly playerOneJump: Phaser.Input.Keyboard.Key;
   private readonly playerTwoJump: Phaser.Input.Keyboard.Key;
   private readonly keyboard: Phaser.Input.Keyboard.KeyboardPlugin;
@@ -33,8 +35,10 @@ export class KeyboardCommandSource {
     this.playerIds = playerIds;
     this.playerOneLeft = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.A);
     this.playerOneRight = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.D);
+    this.playerOneCrouch = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.S);
     this.playerTwoLeft = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.LEFT);
     this.playerTwoRight = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.RIGHT);
+    this.playerTwoCrouch = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.DOWN);
     this.playerOneJump = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
     this.playerTwoJump = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.UP);
     this.playerOneJump.on(
@@ -79,6 +83,7 @@ export class KeyboardCommandSource {
           ),
           neutralAttackPressed: playerOneAttackPressed,
           blockHeld: this.heldBlockCodes.has("KeyK"),
+          crouchHeld: this.playerOneCrouch.isDown,
           jumpPressed: this.playerOneJumpPending,
           dashPressed: playerOneDashPressed,
         },
@@ -92,6 +97,7 @@ export class KeyboardCommandSource {
           ),
           neutralAttackPressed: playerTwoAttackPressed,
           blockHeld: this.heldBlockCodes.has("Numpad2"),
+          crouchHeld: this.playerTwoCrouch.isDown,
           jumpPressed: this.playerTwoJumpPending,
           dashPressed: playerTwoDashPressed,
         },

@@ -6,7 +6,16 @@ export const BASIC_NEUTRAL_ATTACK = Object.freeze<NeutralAttackDefinition>({
   startupTicks: 6,
   activeTicks: 3,
   recoveryTicks: 18,
-  hitboxReach: 100,
+  hitboxes: [
+    {
+      offsetX: 82,
+      offsetY: 56,
+      width: 100,
+      height: 44,
+      activeStartTick: 0,
+      activeEndTick: 3,
+    },
+  ],
   maxHitsPerActivation: 1,
   hitstopTicks: 3,
   reaction: {
