@@ -16,6 +16,8 @@ export interface DashConfig {
   readonly recoveryTicks: number;
 }
 
+export type DashType = "forward" | "backward";
+
 export type LocomotionState = "idle" | "walking" | "jumping" | "dashing";
 
 export function validateMovementConfig(config: MovementConfig): void {

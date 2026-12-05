@@ -1,5 +1,12 @@
 import Phaser from "phaser";
-import { BASIC_NEUTRAL_ATTACK } from "../../../content/moves/basicNeutralAttack.ts";
+import {
+  BASIC_NEUTRAL_ATTACK,
+  BASIC_NEUTRAL_ATTACK_ID,
+} from "../../../content/moves/basicNeutralAttack.ts";
+import {
+  TEMPORARY_ANIMATION_CATALOG,
+  TEMPORARY_COMBAT_ANIMATION_PROFILE,
+} from "../../../content/animations/temporaryAnimations.ts";
 import {
   CombatSimulation,
   type ActiveHitboxSnapshot,
@@ -20,6 +27,12 @@ import {
   TEMPORARY_PLAYER_ONE_HURTBOXES,
   TEMPORARY_PLAYER_TWO_HURTBOXES,
 } from "../../../content/combatants/temporaryHurtboxes.ts";
+import { PhaserCombatantAnimation } from "../animation/PhaserCombatantAnimation.ts";
+import {
+  resolveCombatAnimationId,
+  resolveCombatAnimationState,
+} from "../animation/AnimationStateResolver.ts";
+import { createTemporarySpriteSheets } from "../animation/createTemporarySpriteSheets.ts";
 
 const PLAYER_ONE_ID = "player-one";
 const PLAYER_TWO_ID = "player-two";
@@ -41,8 +54,8 @@ export class CombatScene extends Phaser.Scene {
   private readonly clock = new FixedStepClock();
   private simulation!: CombatSimulation;
   private commandSource!: KeyboardCommandSource;
-  private playerOne!: Phaser.GameObjects.Rectangle;
-  private playerTwo!: Phaser.GameObjects.Rectangle;
+  private playerOne!: PhaserCombatantAnimation;
+  private playerTwo!: PhaserCombatantAnimation;
   private playerOneLabel!: Phaser.GameObjects.Text;
   private playerTwoLabel!: Phaser.GameObjects.Text;
   private playerOneHealth!: HealthBarView;
@@ -142,9 +155,10 @@ export class CombatScene extends Phaser.Scene {
       this.commandSource,
     );
 
+    createTemporarySpriteSheets(this);
     this.createStage();
     this.createCombatants();
-    this.renderSimulation();
+    this.renderSimulation(0);
   }
 
   update(_time: number, delta: number): void {
@@ -164,7 +178,7 @@ export class CombatScene extends Phaser.Scene {
         this.showShieldBreakFeedback(event);
       }
     }
-    this.renderSimulation();
+    this.renderSimulation(delta);
   }
 
   private createStage(): void {
@@ -250,19 +264,19 @@ export class CombatScene extends Phaser.Scene {
     this.playerTwoGuardVisual = this.add
       .rectangle(0, 0, 12, 72, 0x67e8f9, 0.65)
       .setVisible(false);
-    this.playerOne = this.add.rectangle(
-      0,
-      0,
-      PLAYER_WIDTH,
-      PLAYER_HEIGHT,
+    this.playerOne = new PhaserCombatantAnimation(
+      this,
+      TEMPORARY_ANIMATION_CATALOG,
+      PLAYER_ONE_ID,
       PLAYER_ONE_COLOR,
+      TEMPORARY_COMBAT_ANIMATION_PROFILE.states.idle,
     );
-    this.playerTwo = this.add.rectangle(
-      0,
-      0,
-      PLAYER_WIDTH,
-      PLAYER_HEIGHT,
+    this.playerTwo = new PhaserCombatantAnimation(
+      this,
+      TEMPORARY_ANIMATION_CATALOG,
+      PLAYER_TWO_ID,
       PLAYER_TWO_COLOR,
+      TEMPORARY_COMBAT_ANIMATION_PROFILE.states.idle,
     );
     this.playerOneLabel = this.add
       .text(0, 0, "P1", {
@@ -284,26 +298,54 @@ export class CombatScene extends Phaser.Scene {
     this.playerTwoHurtboxes = this.createHurtboxVisuals();
   }
 
-  private renderSimulation(): void {
+  private renderSimulation(deltaMilliseconds: number): void {
     const snapshot = this.simulation.snapshot();
     const [playerOne, playerTwo] = snapshot.combatants;
+    const animationDelta =
+      snapshot.hitstopTicksRemaining > 0 ? 0 : deltaMilliseconds;
+    const playerOneAnimationState = resolveCombatAnimationState(playerOne);
+    const playerTwoAnimationState = resolveCombatAnimationState(playerTwo);
+    this.playerOne.update(
+      resolveCombatAnimationId(
+        TEMPORARY_COMBAT_ANIMATION_PROFILE,
+        playerOneAnimationState,
+        playerOneAnimationState === "neutralAttack"
+          ? BASIC_NEUTRAL_ATTACK_ID
+          : undefined,
+      ),
+      animationDelta,
+    );
+    this.playerTwo.update(
+      resolveCombatAnimationId(
+        TEMPORARY_COMBAT_ANIMATION_PROFILE,
+        playerTwoAnimationState,
+        playerTwoAnimationState === "neutralAttack"
+          ? BASIC_NEUTRAL_ATTACK_ID
+          : undefined,
+      ),
+      animationDelta,
+    );
 
-    this.playerOne.setPosition(
+    this.playerOne.sprite
+      .setPosition(
       playerOne.centerX,
       FLOOR_Y -
         this.getVisualHeight(playerOne) / 2 -
         playerOne.verticalPosition,
-    );
-    this.playerTwo.setPosition(
+      )
+      .setDisplaySize(PLAYER_WIDTH, this.getVisualHeight(playerOne))
+      .setFlipX(playerOne.facing < 0);
+    this.playerTwo.sprite
+      .setPosition(
       playerTwo.centerX,
       FLOOR_Y -
         this.getVisualHeight(playerTwo) / 2 -
         playerTwo.verticalPosition,
-    );
-    this.playerOne.setSize(PLAYER_WIDTH, this.getVisualHeight(playerOne));
-    this.playerTwo.setSize(PLAYER_WIDTH, this.getVisualHeight(playerTwo));
-    this.playerOne.setAlpha(playerOne.isDefeated ? 0.45 : 1);
-    this.playerTwo.setAlpha(playerTwo.isDefeated ? 0.45 : 1);
+      )
+      .setDisplaySize(PLAYER_WIDTH, this.getVisualHeight(playerTwo))
+      .setFlipX(playerTwo.facing < 0)
+      .setAlpha(playerTwo.isDefeated ? 0.45 : 1);
+    this.playerOne.sprite.setAlpha(playerOne.isDefeated ? 0.45 : 1);
     this.playerOneLabel.setPosition(
       playerOne.centerX,
       FLOOR_Y -
@@ -425,8 +467,12 @@ export class CombatScene extends Phaser.Scene {
 
   private showHitFeedback(event: AttackHitEvent): void {
     const targetIsPlayerOne = event.targetId === PLAYER_ONE_ID;
-    const attacker = targetIsPlayerOne ? this.playerTwo : this.playerOne;
-    const target = targetIsPlayerOne ? this.playerOne : this.playerTwo;
+    const attacker = (
+      targetIsPlayerOne ? this.playerTwo : this.playerOne
+    ).sprite;
+    const target = (
+      targetIsPlayerOne ? this.playerOne : this.playerTwo
+    ).sprite;
     const targetColor = targetIsPlayerOne
       ? PLAYER_ONE_COLOR
       : PLAYER_TWO_COLOR;
@@ -447,8 +493,8 @@ export class CombatScene extends Phaser.Scene {
       })
       .setOrigin(0.5);
 
-    target.setFillStyle(0xffffff);
-    this.time.delayedCall(100, () => target.setFillStyle(targetColor));
+    target.setTint(0xffffff);
+    this.time.delayedCall(100, () => target.setTint(targetColor));
     this.tweens.add({
       targets: [damageLabel, hitLabel],
       alpha: 0,
@@ -465,7 +511,7 @@ export class CombatScene extends Phaser.Scene {
   private showBlockFeedback(event: Extract<CombatEvent, { type: "attack-blocked" }>): void {
     const target = this.getCombatantView(event.targetId);
     const label = this.add
-      .text(target.x, target.y - PLAYER_HEIGHT / 2 - 16, "¡BLOQUEO!", {
+      .text(target.sprite.x, target.sprite.y - PLAYER_HEIGHT / 2 - 16, "¡BLOQUEO!", {
         color: "#67e8f9",
         fontFamily: "Arial, sans-serif",
         fontSize: "18px",
@@ -487,7 +533,7 @@ export class CombatScene extends Phaser.Scene {
   ): void {
     const target = this.getCombatantView(event.targetId);
     const label = this.add
-      .text(target.x, target.y - PLAYER_HEIGHT / 2 - 16, "¡ESCUDO ROTO!", {
+      .text(target.sprite.x, target.sprite.y - PLAYER_HEIGHT / 2 - 16, "¡ESCUDO ROTO!", {
         color: "#fca5a5",
         fontFamily: "Arial, sans-serif",
         fontSize: "18px",
@@ -504,7 +550,7 @@ export class CombatScene extends Phaser.Scene {
     this.showHitstopFeedback(event.hitstopTicks);
   }
 
-  private getCombatantView(combatantId: string): Phaser.GameObjects.Rectangle {
+  private getCombatantView(combatantId: string): PhaserCombatantAnimation {
     return combatantId === PLAYER_ONE_ID ? this.playerOne : this.playerTwo;
   }
 

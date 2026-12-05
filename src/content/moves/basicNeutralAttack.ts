@@ -1,5 +1,7 @@
 import type { NeutralAttackDefinition } from "../../domain/combat/actions/NeutralAttackDefinition.ts";
 
+export const BASIC_NEUTRAL_ATTACK_ID = "basic-neutral-attack";
+
 export const BASIC_NEUTRAL_ATTACK = Object.freeze<NeutralAttackDefinition>({
   damage: 18,
   shieldDamage: 18,
