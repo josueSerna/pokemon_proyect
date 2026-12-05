@@ -8,6 +8,20 @@ import {
   TEMPORARY_COMBAT_ANIMATION_PROFILE,
 } from "../../../content/animations/temporaryAnimations.ts";
 import {
+  GENGAR_ANIMATION_CATALOG,
+  GENGAR_ANIMATION_PROFILE,
+} from "../../../content/animations/gengarAnimations.ts";
+import type {
+  AnimationCatalog,
+  CombatAnimationProfile,
+} from "../../../content/animations/AnimationDefinition.ts";
+import {
+  GENGAR_COMBATANT_CONFIG,
+  GENGAR_ID,
+  GENGAR_IDENTITY,
+  GENGAR_NEUTRAL_ATTACK,
+} from "../../../content/combatants/gengar.ts";
+import {
   CombatSimulation,
   type ActiveHitboxSnapshot,
   type AttackHitEvent,
@@ -24,7 +38,6 @@ import { KeyboardCommandSource } from "../../../infrastructure/input/KeyboardCom
 import { HealthBarView } from "../hud/HealthBarView.ts";
 import { ShieldBarView } from "../hud/ShieldBarView.ts";
 import {
-  TEMPORARY_PLAYER_ONE_HURTBOXES,
   TEMPORARY_PLAYER_TWO_HURTBOXES,
 } from "../../../content/combatants/temporaryHurtboxes.ts";
 import { PhaserCombatantAnimation } from "../animation/PhaserCombatantAnimation.ts";
@@ -34,13 +47,12 @@ import {
 } from "../animation/AnimationStateResolver.ts";
 import { createTemporarySpriteSheets } from "../animation/createTemporarySpriteSheets.ts";
 
-const PLAYER_ONE_ID = "player-one";
+const PLAYER_ONE_ID = GENGAR_ID;
 const PLAYER_TWO_ID = "player-two";
 const PLAYER_HALF_WIDTH = 32;
-const PLAYER_WIDTH = PLAYER_HALF_WIDTH * 2;
-const PLAYER_HEIGHT = 112;
 const FLOOR_Y = 430;
-const MAX_HEALTH = 100;
+const TEMPORARY_PLAYER_WIDTH = PLAYER_HALF_WIDTH * 2;
+const TEMPORARY_PLAYER_HEIGHT = 112;
 const STAGE_BOUNDS: WorldBounds = Object.freeze({ minX: 70, maxX: 890 });
 const PLAYER_ONE_COLOR = 0x38bdf8;
 const PLAYER_TWO_COLOR = 0xf97316;
@@ -50,8 +62,53 @@ const HURTBOX_ZONE_COLORS: Readonly<Record<HurtboxZone, number>> = {
   feet: 0xe879f9,
 };
 
+interface CombatantPresentationProfile {
+  readonly label: string;
+  readonly width: number;
+  readonly height: number;
+  readonly crouchHeight: number;
+  readonly tint: number;
+  readonly animationCatalog: AnimationCatalog;
+  readonly animationProfile: CombatAnimationProfile;
+}
+
+const COMBATANT_PRESENTATION_PROFILES: ReadonlyMap<
+  string,
+  CombatantPresentationProfile
+> = new Map([
+  [
+    PLAYER_ONE_ID,
+    {
+      label: GENGAR_IDENTITY.name.toUpperCase(),
+      width: 144,
+      height: 144,
+      crouchHeight: 144,
+      tint: 0xffffff,
+      animationCatalog: GENGAR_ANIMATION_CATALOG,
+      animationProfile: GENGAR_ANIMATION_PROFILE,
+    },
+  ],
+  [
+    PLAYER_TWO_ID,
+    {
+      label: "P2",
+      width: TEMPORARY_PLAYER_WIDTH,
+      height: TEMPORARY_PLAYER_HEIGHT,
+      crouchHeight: 72,
+      tint: PLAYER_TWO_COLOR,
+      animationCatalog: TEMPORARY_ANIMATION_CATALOG,
+      animationProfile: TEMPORARY_COMBAT_ANIMATION_PROFILE,
+    },
+  ],
+]);
+
 export class CombatScene extends Phaser.Scene {
   private readonly clock = new FixedStepClock();
+  private readonly combatantViews = new Map<
+    string,
+    PhaserCombatantAnimation
+  >();
+  private readonly attackVisuals = new Map<string, Phaser.GameObjects.Graphics>();
   private simulation!: CombatSimulation;
   private commandSource!: KeyboardCommandSource;
   private playerOne!: PhaserCombatantAnimation;
@@ -73,6 +130,22 @@ export class CombatScene extends Phaser.Scene {
     super("combat");
   }
 
+  preload(): void {
+    for (const definition of GENGAR_ANIMATION_CATALOG.values()) {
+      const source = definition.spritesheet;
+      if (source === undefined) {
+        throw new Error(
+          `Gengar animation is missing a spritesheet source: ${definition.id}`,
+        );
+      }
+
+      this.load.spritesheet(definition.resourceKey, source.url, {
+        frameWidth: source.frameWidth,
+        frameHeight: source.frameHeight,
+      });
+    }
+  }
+
   create(): void {
     const keyboard = this.input.keyboard;
     if (keyboard === null) {
@@ -82,35 +155,11 @@ export class CombatScene extends Phaser.Scene {
     this.simulation = new CombatSimulation(STAGE_BOUNDS, [
       {
         combatant: {
-          id: PLAYER_ONE_ID,
+          id: GENGAR_ID,
           centerX: 300,
-          halfWidth: PLAYER_HALF_WIDTH,
-          hurtboxes: TEMPORARY_PLAYER_ONE_HURTBOXES,
-          movement: {
-            maxSpeed: 300,
-            acceleration: 1800,
-            deceleration: 2400,
-          },
-          jump: {
-            jumpImpulse: 720,
-            gravity: 1800,
-            maxFallSpeed: 900,
-          },
-          dash: {
-            speed: 900,
-            durationTicks: 10,
-            recoveryTicks: 20,
-          },
-          maxHealth: MAX_HEALTH,
-          shield: {
-            maxResistance: 60,
-            recoveryDelayTicks: 45,
-            recoveryPerTick: 1,
-            breakStunTicks: 45,
-          },
-          capabilities: { canBeAerialLaunched: true, canJump: true },
+          ...GENGAR_COMBATANT_CONFIG,
         },
-        neutralAttack: BASIC_NEUTRAL_ATTACK,
+        neutralAttack: GENGAR_NEUTRAL_ATTACK,
       },
       {
         combatant: {
@@ -133,7 +182,7 @@ export class CombatScene extends Phaser.Scene {
             durationTicks: 10,
             recoveryTicks: 20,
           },
-          maxHealth: MAX_HEALTH,
+          maxHealth: 100,
           shield: {
             maxResistance: 60,
             recoveryDelayTicks: 45,
@@ -266,20 +315,24 @@ export class CombatScene extends Phaser.Scene {
       .setVisible(false);
     this.playerOne = new PhaserCombatantAnimation(
       this,
-      TEMPORARY_ANIMATION_CATALOG,
+      this.getPresentationProfile(PLAYER_ONE_ID).animationCatalog,
       PLAYER_ONE_ID,
-      PLAYER_ONE_COLOR,
-      TEMPORARY_COMBAT_ANIMATION_PROFILE.states.idle,
+      this.getPresentationProfile(PLAYER_ONE_ID).tint,
+      this.getPresentationProfile(PLAYER_ONE_ID).animationProfile.states.idle,
     );
     this.playerTwo = new PhaserCombatantAnimation(
       this,
-      TEMPORARY_ANIMATION_CATALOG,
+      this.getPresentationProfile(PLAYER_TWO_ID).animationCatalog,
       PLAYER_TWO_ID,
-      PLAYER_TWO_COLOR,
-      TEMPORARY_COMBAT_ANIMATION_PROFILE.states.idle,
+      this.getPresentationProfile(PLAYER_TWO_ID).tint,
+      this.getPresentationProfile(PLAYER_TWO_ID).animationProfile.states.idle,
     );
+    this.combatantViews.set(PLAYER_ONE_ID, this.playerOne);
+    this.combatantViews.set(PLAYER_TWO_ID, this.playerTwo);
+    this.attackVisuals.set(PLAYER_ONE_ID, this.playerOneAttackVisual);
+    this.attackVisuals.set(PLAYER_TWO_ID, this.playerTwoAttackVisual);
     this.playerOneLabel = this.add
-      .text(0, 0, "P1", {
+      .text(0, 0, this.getPresentationProfile(PLAYER_ONE_ID).label, {
         color: "#e0f2fe",
         fontFamily: "Arial, sans-serif",
         fontSize: "18px",
@@ -301,13 +354,15 @@ export class CombatScene extends Phaser.Scene {
   private renderSimulation(deltaMilliseconds: number): void {
     const snapshot = this.simulation.snapshot();
     const [playerOne, playerTwo] = snapshot.combatants;
+    const playerOnePresentation = this.getPresentationProfile(playerOne.id);
+    const playerTwoPresentation = this.getPresentationProfile(playerTwo.id);
     const animationDelta =
       snapshot.hitstopTicksRemaining > 0 ? 0 : deltaMilliseconds;
     const playerOneAnimationState = resolveCombatAnimationState(playerOne);
     const playerTwoAnimationState = resolveCombatAnimationState(playerTwo);
     this.playerOne.update(
       resolveCombatAnimationId(
-        TEMPORARY_COMBAT_ANIMATION_PROFILE,
+        playerOnePresentation.animationProfile,
         playerOneAnimationState,
         playerOneAnimationState === "neutralAttack"
           ? BASIC_NEUTRAL_ATTACK_ID
@@ -317,7 +372,7 @@ export class CombatScene extends Phaser.Scene {
     );
     this.playerTwo.update(
       resolveCombatAnimationId(
-        TEMPORARY_COMBAT_ANIMATION_PROFILE,
+        playerTwoPresentation.animationProfile,
         playerTwoAnimationState,
         playerTwoAnimationState === "neutralAttack"
           ? BASIC_NEUTRAL_ATTACK_ID
@@ -333,7 +388,10 @@ export class CombatScene extends Phaser.Scene {
         this.getVisualHeight(playerOne) / 2 -
         playerOne.verticalPosition,
       )
-      .setDisplaySize(PLAYER_WIDTH, this.getVisualHeight(playerOne))
+      .setDisplaySize(
+        playerOnePresentation.width,
+        this.getVisualHeight(playerOne),
+      )
       .setFlipX(playerOne.facing < 0);
     this.playerTwo.sprite
       .setPosition(
@@ -342,7 +400,10 @@ export class CombatScene extends Phaser.Scene {
         this.getVisualHeight(playerTwo) / 2 -
         playerTwo.verticalPosition,
       )
-      .setDisplaySize(PLAYER_WIDTH, this.getVisualHeight(playerTwo))
+      .setDisplaySize(
+        playerTwoPresentation.width,
+        this.getVisualHeight(playerTwo),
+      )
       .setFlipX(playerTwo.facing < 0)
       .setAlpha(playerTwo.isDefeated ? 0.45 : 1);
     this.playerOne.sprite.setAlpha(playerOne.isDefeated ? 0.45 : 1);
@@ -419,7 +480,10 @@ export class CombatScene extends Phaser.Scene {
   private getVisualHeight(
     combatant: CombatSimulationSnapshot["combatants"][number],
   ): number {
-    return combatant.hurtboxStance === "crouch" ? 72 : PLAYER_HEIGHT;
+    const presentation = this.getPresentationProfile(combatant.id);
+    return combatant.hurtboxStance === "crouch"
+      ? presentation.crouchHeight
+      : presentation.height;
   }
 
   private renderGuardVisual(
@@ -445,9 +509,12 @@ export class CombatScene extends Phaser.Scene {
 
     for (const hitbox of hitboxes) {
       const visual =
-        hitbox.attackerId === PLAYER_ONE_ID
-          ? this.playerOneAttackVisual
-          : this.playerTwoAttackVisual;
+        this.attackVisuals.get(hitbox.attackerId);
+      if (visual === undefined) {
+        throw new RangeError(
+          `Missing attack visualization for ${hitbox.attackerId}.`,
+        );
+      }
       visual.fillStyle(0xfacc15, 0.4);
       visual.lineStyle(2, 0xfacc15, 0.9);
       visual.fillRect(
@@ -466,35 +533,38 @@ export class CombatScene extends Phaser.Scene {
   }
 
   private showHitFeedback(event: AttackHitEvent): void {
-    const targetIsPlayerOne = event.targetId === PLAYER_ONE_ID;
-    const attacker = (
-      targetIsPlayerOne ? this.playerTwo : this.playerOne
-    ).sprite;
-    const target = (
-      targetIsPlayerOne ? this.playerOne : this.playerTwo
-    ).sprite;
-    const targetColor = targetIsPlayerOne
-      ? PLAYER_ONE_COLOR
-      : PLAYER_TWO_COLOR;
+    const attacker = this.getCombatantView(event.attackerId).sprite;
+    const target = this.getCombatantView(event.targetId).sprite;
+    const targetPresentation = this.getPresentationProfile(event.targetId);
     const damageLabel = this.add
-      .text(target.x, target.y - PLAYER_HEIGHT / 2 - 16, `-${event.damage}`, {
-        color: "#fef08a",
-        fontFamily: "Arial, sans-serif",
-        fontSize: "20px",
-        fontStyle: "bold",
-      })
+      .text(
+        target.x,
+        target.y - targetPresentation.height / 2 - 16,
+        `-${event.damage}`,
+        {
+          color: "#fef08a",
+          fontFamily: "Arial, sans-serif",
+          fontSize: "20px",
+          fontStyle: "bold",
+        },
+      )
       .setOrigin(0.5);
     const hitLabel = this.add
-      .text((attacker.x + target.x) / 2, FLOOR_Y - PLAYER_HEIGHT - 16, "¡IMPACTO!", {
-        color: "#facc15",
-        fontFamily: "Arial, sans-serif",
-        fontSize: "16px",
-        fontStyle: "bold",
-      })
+      .text(
+        (attacker.x + target.x) / 2,
+        target.y - targetPresentation.height / 2 - 36,
+        "¡IMPACTO!",
+        {
+          color: "#facc15",
+          fontFamily: "Arial, sans-serif",
+          fontSize: "16px",
+          fontStyle: "bold",
+        },
+      )
       .setOrigin(0.5);
 
     target.setTint(0xffffff);
-    this.time.delayedCall(100, () => target.setTint(targetColor));
+    this.time.delayedCall(100, () => target.setTint(targetPresentation.tint));
     this.tweens.add({
       targets: [damageLabel, hitLabel],
       alpha: 0,
@@ -510,13 +580,19 @@ export class CombatScene extends Phaser.Scene {
 
   private showBlockFeedback(event: Extract<CombatEvent, { type: "attack-blocked" }>): void {
     const target = this.getCombatantView(event.targetId);
+    const targetPresentation = this.getPresentationProfile(event.targetId);
     const label = this.add
-      .text(target.sprite.x, target.sprite.y - PLAYER_HEIGHT / 2 - 16, "¡BLOQUEO!", {
-        color: "#67e8f9",
-        fontFamily: "Arial, sans-serif",
-        fontSize: "18px",
-        fontStyle: "bold",
-      })
+      .text(
+        target.sprite.x,
+        target.sprite.y - targetPresentation.height / 2 - 16,
+        "¡BLOQUEO!",
+        {
+          color: "#67e8f9",
+          fontFamily: "Arial, sans-serif",
+          fontSize: "18px",
+          fontStyle: "bold",
+        },
+      )
       .setOrigin(0.5);
     this.tweens.add({
       targets: label,
@@ -532,13 +608,19 @@ export class CombatScene extends Phaser.Scene {
     event: Extract<CombatEvent, { type: "shield-break" }>,
   ): void {
     const target = this.getCombatantView(event.targetId);
+    const targetPresentation = this.getPresentationProfile(event.targetId);
     const label = this.add
-      .text(target.sprite.x, target.sprite.y - PLAYER_HEIGHT / 2 - 16, "¡ESCUDO ROTO!", {
-        color: "#fca5a5",
-        fontFamily: "Arial, sans-serif",
-        fontSize: "18px",
-        fontStyle: "bold",
-      })
+      .text(
+        target.sprite.x,
+        target.sprite.y - targetPresentation.height / 2 - 16,
+        "¡ESCUDO ROTO!",
+        {
+          color: "#fca5a5",
+          fontFamily: "Arial, sans-serif",
+          fontSize: "18px",
+          fontStyle: "bold",
+        },
+      )
       .setOrigin(0.5);
     this.tweens.add({
       targets: label,
@@ -551,7 +633,25 @@ export class CombatScene extends Phaser.Scene {
   }
 
   private getCombatantView(combatantId: string): PhaserCombatantAnimation {
-    return combatantId === PLAYER_ONE_ID ? this.playerOne : this.playerTwo;
+    const combatantView = this.combatantViews.get(combatantId);
+    if (combatantView === undefined) {
+      throw new RangeError(`Missing combatant view for ${combatantId}.`);
+    }
+
+    return combatantView;
+  }
+
+  private getPresentationProfile(
+    combatantId: string,
+  ): CombatantPresentationProfile {
+    const profile = COMBATANT_PRESENTATION_PROFILES.get(combatantId);
+    if (profile === undefined) {
+      throw new RangeError(
+        `Missing combatant presentation profile for ${combatantId}.`,
+      );
+    }
+
+    return profile;
   }
 
   private showHitstopFeedback(durationTicks: number): void {

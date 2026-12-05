@@ -31,7 +31,12 @@ export class PhaserCombatantAnimation {
 
     const definition = catalog.get(initialAnimationId);
     this.sprite = scene.add
-      .sprite(0, 0, definition.resourceKey, 0)
+      .sprite(
+        0,
+        0,
+        definition.resourceKey,
+        this.sourceFrameIndex(definition, 0),
+      )
       .setTint(tint);
     this.player.play(initialAnimationId);
   }
@@ -43,10 +48,25 @@ export class PhaserCombatantAnimation {
   update(animationId: AnimationId, deltaMilliseconds: number): void {
     if (this.player.play(animationId)) {
       const definition = this.catalog.get(animationId);
-      this.sprite.setTexture(definition.resourceKey, 0);
+      this.sprite.setTexture(
+        definition.resourceKey,
+        this.sourceFrameIndex(definition, 0),
+      );
     }
 
     this.player.advance(deltaMilliseconds);
-    this.sprite.setFrame(this.player.frameIndex);
+    this.sprite.setFrame(
+      this.sourceFrameIndex(
+        this.catalog.get(animationId),
+        this.player.frameIndex,
+      ),
+    );
+  }
+
+  private sourceFrameIndex(
+    definition: ReturnType<AnimationCatalog["get"]>,
+    animationFrameIndex: number,
+  ): number {
+    return definition.frameIndices?.[animationFrameIndex] ?? animationFrameIndex;
   }
 }
