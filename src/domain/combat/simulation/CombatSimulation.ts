@@ -157,6 +157,8 @@ export class CombatSimulation {
     this.advanceShieldRecovery();
     this.updateCombatantCommands(commands);
     this.startAttacks(commands);
+    this.startDashes(commands);
+    this.advanceDashRecovery();
     const previousCenterX = this.capturePositions();
     this.moveCombatants(commands);
     this.resolveBodyCollisions(previousCenterX);
@@ -189,6 +191,69 @@ export class CombatSimulation {
     }
   }
 
+  private startDashes(commands: PlayerCommands): void {
+    for (const combatant of this.combatants) {
+      const command = commands.get(combatant.id) ?? NEUTRAL_COMMAND;
+      if (
+        command.dashPressed === 0 ||
+        combatant.isDefeated ||
+        this.activeAttacks.has(combatant.id)
+      ) {
+        continue;
+      }
+
+      const opponentDirection = this.getNearestOpponentDirection(combatant);
+      const dashDirection =
+        command.dashPressed === opponentDirection
+          ? opponentDirection
+          : oppositeDirection(opponentDirection);
+      combatant.tryStartDash(dashDirection);
+    }
+  }
+
+  private advanceDashRecovery(): void {
+    for (const combatant of this.combatants) {
+      combatant.advanceDashRecovery();
+    }
+  }
+
+  private getNearestOpponentDirection(combatant: Combatant): FacingDirection {
+    let nearestOpponent: Combatant | undefined;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+    let nearestDirection = combatant.facing;
+
+    for (const candidate of this.combatants) {
+      if (candidate.id === combatant.id || candidate.isDefeated) {
+        continue;
+      }
+
+      const distance = Math.abs(candidate.centerX - combatant.centerX);
+      const relativePosition = candidate.centerX - combatant.centerX;
+      const candidateDirection =
+        relativePosition === 0
+          ? combatant.facing
+          : relativePosition > 0
+            ? 1
+            : -1;
+      if (
+        distance < nearestDistance ||
+        (distance === nearestDistance &&
+          candidateDirection === combatant.facing &&
+          nearestDirection !== combatant.facing)
+      ) {
+        nearestOpponent = candidate;
+        nearestDistance = distance;
+        nearestDirection = candidateDirection;
+      }
+    }
+
+    if (nearestOpponent === undefined) {
+      return combatant.facing;
+    }
+
+    return nearestDirection;
+  }
+
   private updateCombatantCommands(commands: PlayerCommands): void {
     for (const combatant of this.combatants) {
       const command = commands.get(combatant.id) ?? NEUTRAL_COMMAND;
@@ -218,6 +283,7 @@ export class CombatSimulation {
       if (
         combatant.isDefeated ||
         combatant.isInHitstun ||
+        combatant.isDashing ||
         this.activeAttacks.has(combatant.id) ||
         !commands.get(combatant.id)?.neutralAttackPressed
       ) {
@@ -250,6 +316,16 @@ export class CombatSimulation {
 
       if (
         combatant.advanceHitReaction(
+          SIMULATION_TICK_DURATION_SECONDS,
+          minCenterX,
+          maxCenterX,
+        )
+      ) {
+        combatant.advanceVerticalMovement(SIMULATION_TICK_DURATION_SECONDS);
+        continue;
+      }
+      if (
+        combatant.advanceDash(
           SIMULATION_TICK_DURATION_SECONDS,
           minCenterX,
           maxCenterX,
@@ -458,13 +534,20 @@ export class CombatSimulation {
           command.horizontal !== 1) ||
         typeof command.neutralAttackPressed !== "boolean" ||
         typeof command.blockHeld !== "boolean" ||
-        typeof command.jumpPressed !== "boolean"
+        typeof command.jumpPressed !== "boolean" ||
+        (command.dashPressed !== -1 &&
+          command.dashPressed !== 0 &&
+          command.dashPressed !== 1)
       ) {
         throw new TypeError(`Invalid command for combatant: ${combatantId}`);
       }
     }
 
   }
+}
+
+function oppositeDirection(direction: FacingDirection): FacingDirection {
+  return direction === 1 ? -1 : 1;
 }
 
 function freezeAttackDefinition(

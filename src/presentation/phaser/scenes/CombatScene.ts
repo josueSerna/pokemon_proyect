@@ -68,6 +68,11 @@ export class CombatScene extends Phaser.Scene {
             gravity: 1800,
             maxFallSpeed: 900,
           },
+          dash: {
+            speed: 900,
+            durationTicks: 10,
+            recoveryTicks: 20,
+          },
           maxHealth: MAX_HEALTH,
           shield: {
             maxResistance: 60,
@@ -94,6 +99,11 @@ export class CombatScene extends Phaser.Scene {
             jumpImpulse: 720,
             gravity: 1800,
             maxFallSpeed: 900,
+          },
+          dash: {
+            speed: 900,
+            durationTicks: 10,
+            recoveryTicks: 20,
           },
           maxHealth: MAX_HEALTH,
           shield: {
