@@ -7,6 +7,7 @@ import {
   getAttackDurationTicks,
   getAttackPhase,
   validateNeutralAttackDefinition,
+  type AttackPhase,
   type NeutralAttackDefinition,
 } from "../actions/NeutralAttackDefinition.ts";
 import type { ImpactReactionType } from "../actions/ImpactReaction.ts";
@@ -73,8 +74,12 @@ export type CombatEvent = AttackHitEvent | AttackBlockedEvent | ShieldBreakEvent
 export interface CombatSimulationSnapshot {
   readonly tickNumber: number;
   readonly hitstopTicksRemaining: number;
-  readonly combatants: readonly CombatantSnapshot[];
+  readonly combatants: readonly CombatantSimulationSnapshot[];
   readonly activeHitboxes: readonly ActiveHitboxSnapshot[];
+}
+
+export interface CombatantSimulationSnapshot extends CombatantSnapshot {
+  readonly attackPhase: AttackPhase | null;
 }
 
 interface ActiveAttack {
@@ -177,7 +182,16 @@ export class CombatSimulation {
     return {
       tickNumber: this.completedTicks,
       hitstopTicksRemaining: this.hitstopTicksRemaining,
-      combatants: this.combatants.map((combatant) => combatant.snapshot()),
+      combatants: this.combatants.map((combatant) => {
+        const attack = this.activeAttacks.get(combatant.id);
+        return {
+          ...combatant.snapshot(),
+          attackPhase:
+            attack === undefined
+              ? null
+              : getAttackPhase(attack.definition, attack.elapsedTicks),
+        };
+      }),
       activeHitboxes: this.activeHitboxes.map((hitbox) => ({
         attackerId: hitbox.attackerId,
         hitboxIndex: hitbox.hitboxIndex,
@@ -206,11 +220,13 @@ export class CombatSimulation {
       }
 
       const opponentDirection = this.getNearestOpponentDirection(combatant);
+      const dashType =
+        command.dashPressed === opponentDirection ? "forward" : "backward";
       const dashDirection =
-        command.dashPressed === opponentDirection
+        dashType === "forward"
           ? opponentDirection
           : oppositeDirection(opponentDirection);
-      combatant.tryStartDash(dashDirection);
+      combatant.tryStartDash(dashDirection, dashType);
     }
   }
 

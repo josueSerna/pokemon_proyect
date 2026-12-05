@@ -6,6 +6,7 @@ import {
   validateDashConfig,
   validateMovementConfig,
   type DashConfig,
+  type DashType,
   type JumpConfig,
   type LocomotionState,
   type MovementConfig,
@@ -51,6 +52,7 @@ export interface CombatantSnapshot {
   readonly dashTicksRemaining: number;
   readonly dashRecoveryTicksRemaining: number;
   readonly dashDirection: FacingDirection | null;
+  readonly dashType: DashType | null;
   readonly isDashing: boolean;
   readonly isGrounded: boolean;
   readonly locomotionState: LocomotionState;
@@ -84,6 +86,7 @@ export class Combatant {
   private currentDashTicksRemaining = 0;
   private currentDashRecoveryTicksRemaining = 0;
   private currentDashDirection: FacingDirection | null = null;
+  private currentDashType: DashType | null = null;
   private currentFacing: FacingDirection = 1;
   private currentBlockHeld = false;
   private currentCrouchHeld = false;
@@ -158,6 +161,10 @@ export class Combatant {
 
   get dashDirection(): FacingDirection | null {
     return this.currentDashDirection;
+  }
+
+  get dashType(): DashType | null {
+    return this.currentDashType;
   }
 
   get isDashing(): boolean {
@@ -257,7 +264,7 @@ export class Combatant {
     this.currentCrouchHeld = crouchHeld;
   }
 
-  tryStartDash(direction: FacingDirection): boolean {
+  tryStartDash(direction: FacingDirection, dashType: DashType): boolean {
     if (
       this.isDashing ||
       this.currentDashRecoveryTicksRemaining > 0 ||
@@ -270,6 +277,7 @@ export class Combatant {
     }
 
     this.currentDashDirection = direction;
+    this.currentDashType = dashType;
     this.currentDashTicksRemaining = this.dash.durationTicks;
     this.currentHorizontalVelocity = direction * this.dash.speed;
     return true;
@@ -292,6 +300,7 @@ export class Combatant {
     this.currentDashTicksRemaining -= 1;
     if (this.currentDashTicksRemaining === 0) {
       this.currentDashDirection = null;
+      this.currentDashType = null;
       this.currentHorizontalVelocity = 0;
       this.currentDashRecoveryTicksRemaining = this.dash.recoveryTicks;
     }
@@ -473,6 +482,7 @@ export class Combatant {
       dashTicksRemaining: this.currentDashTicksRemaining,
       dashRecoveryTicksRemaining: this.currentDashRecoveryTicksRemaining,
       dashDirection: this.currentDashDirection,
+      dashType: this.currentDashType,
       isDashing: this.isDashing,
       isGrounded: this.isGrounded,
       locomotionState: this.locomotionState,
@@ -492,6 +502,7 @@ export class Combatant {
   private interruptDash(): void {
     this.currentDashTicksRemaining = 0;
     this.currentDashDirection = null;
+    this.currentDashType = null;
     this.currentHorizontalVelocity = 0;
   }
 }

@@ -552,6 +552,7 @@ test("forward dash moves toward the nearest opponent for either player", () => {
   );
   assert.equal(firstPlayerSimulation.snapshot().combatants[0].centerX, 22);
   assert.equal(firstPlayerSimulation.snapshot().combatants[0].dashDirection, 1);
+  assert.equal(firstPlayerSimulation.snapshot().combatants[0].dashType, "forward");
 
   const secondPlayerSimulation = createSimulation(20, 80);
   secondPlayerSimulation.step(
@@ -561,6 +562,10 @@ test("forward dash moves toward the nearest opponent for either player", () => {
   assert.equal(
     secondPlayerSimulation.snapshot().combatants[1].dashDirection,
     -1,
+  );
+  assert.equal(
+    secondPlayerSimulation.snapshot().combatants[1].dashType,
+    "forward",
   );
 });
 
@@ -574,6 +579,7 @@ test("back dash moves away from the nearest opponent", () => {
   const firstPlayer = simulation.snapshot().combatants[0];
   assert.equal(firstPlayer.centerX, 18);
   assert.equal(firstPlayer.dashDirection, -1);
+  assert.equal(firstPlayer.dashType, "backward");
 });
 
 test("dash speed and duration are configured independently per combatant", () => {
@@ -623,6 +629,7 @@ test("dash ends after its configured ticks and recovery blocks a new dash", () =
   simulation.step();
   assert.equal(simulation.snapshot().combatants[0].centerX, 24);
   assert.equal(simulation.snapshot().combatants[0].isDashing, false);
+  assert.equal(simulation.snapshot().combatants[0].dashType, null);
   assert.equal(
     simulation.snapshot().combatants[0].dashRecoveryTicksRemaining,
     2,
@@ -796,6 +803,29 @@ test("an attack cannot deal damage during recovery even if the target enters its
   assert.deepEqual(centerPositions(simulation.snapshot()), [30, 50]);
   assert.equal(simulation.snapshot().combatants[1].currentHealth, 100);
   assert.equal(simulation.snapshot().activeHitboxes.length, 0);
+});
+
+test("simulation snapshots expose attack phases without using animation duration", () => {
+  const definition = attack({
+    startupTicks: 2,
+    activeTicks: 3,
+    recoveryTicks: 2,
+  });
+  const simulation = createSimulation(30, 70, 60, definition);
+
+  assert.equal(simulation.snapshot().combatants[0]?.attackPhase, null);
+  simulation.step(commands(0, 0, true));
+  assert.equal(simulation.snapshot().combatants[0]?.attackPhase, "startup");
+  simulation.step();
+  assert.equal(simulation.snapshot().combatants[0]?.attackPhase, "active");
+  simulation.step();
+  assert.equal(simulation.snapshot().combatants[0]?.attackPhase, "active");
+  simulation.step();
+  simulation.step();
+  assert.equal(simulation.snapshot().combatants[0]?.attackPhase, "recovery");
+  simulation.step();
+  simulation.step();
+  assert.equal(simulation.snapshot().combatants[0]?.attackPhase, null);
 });
 
 test("player two attacks toward player one using its facing direction", () => {
