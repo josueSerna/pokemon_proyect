@@ -13,9 +13,23 @@ import type {
   CombatantId,
   PlayerCommand,
 } from "../../src/domain/combat/commands/PlayerCommand.ts";
+import type {
+  JumpConfig,
+  MovementConfig,
+} from "../../src/domain/combat/model/Locomotion.ts";
 import type { ShieldConfig } from "../../src/domain/combat/model/Shield.ts";
 
 const bounds = { minX: 0, maxX: 100 };
+const DEFAULT_TEST_MOVEMENT: MovementConfig = {
+  maxSpeed: 60,
+  acceleration: 3600,
+  deceleration: 3600,
+};
+const DEFAULT_TEST_JUMP: JumpConfig = {
+  jumpImpulse: 300,
+  gravity: 600,
+  maxFallSpeed: 200,
+};
 const DEFAULT_TEST_SHIELD: ShieldConfig = {
   maxResistance: 60,
   recoveryDelayTicks: 2,
@@ -33,18 +47,33 @@ function createSimulation(
   options: {
     readonly secondShield?: ShieldConfig;
     readonly secondCanBeAerialLaunched?: boolean;
+    readonly firstCanJump?: boolean;
+    readonly secondCanJump?: boolean;
+    readonly firstMovement?: MovementConfig;
+    readonly secondMovement?: MovementConfig;
+    readonly firstJump?: JumpConfig;
+    readonly secondJump?: JumpConfig;
   } = {},
 ): CombatSimulation {
   return new CombatSimulation(bounds, [
-    participant("player-one", firstX, moveSpeed, firstAttack, maxHealth),
+    participant("player-one", firstX, moveSpeed, firstAttack, maxHealth, {
+      canJump: options.firstCanJump,
+      movement: options.firstMovement,
+      jump: options.firstJump,
+    }),
     participant(
       "player-two",
       secondX,
       moveSpeed,
       secondAttack,
       maxHealth,
-      options.secondShield,
-      options.secondCanBeAerialLaunched,
+      {
+        shield: options.secondShield,
+        canBeAerialLaunched: options.secondCanBeAerialLaunched,
+        canJump: options.secondCanJump,
+        movement: options.secondMovement,
+        jump: options.secondJump,
+      },
     ),
   ]);
 }
@@ -55,8 +84,13 @@ function participant(
   moveSpeed: number,
   neutralAttack: NeutralAttackDefinition,
   maxHealth = 100,
-  shield: ShieldConfig = DEFAULT_TEST_SHIELD,
-  canBeAerialLaunched = true,
+  options: {
+    readonly shield?: ShieldConfig;
+    readonly canBeAerialLaunched?: boolean;
+    readonly canJump?: boolean;
+    readonly movement?: MovementConfig;
+    readonly jump?: JumpConfig;
+  } = {},
 ): CombatSimulationParticipant {
   return {
     combatant: {
@@ -64,10 +98,20 @@ function participant(
       centerX,
       halfWidth: 10,
       hurtbox: { halfWidth: 8 },
-      moveSpeed,
+      movement:
+        options.movement ?? {
+          ...DEFAULT_TEST_MOVEMENT,
+          maxSpeed: moveSpeed,
+          acceleration: moveSpeed * 60,
+          deceleration: moveSpeed * 60,
+        },
+      jump: options.jump ?? DEFAULT_TEST_JUMP,
       maxHealth,
-      shield,
-      capabilities: { canBeAerialLaunched },
+      shield: options.shield ?? DEFAULT_TEST_SHIELD,
+      capabilities: {
+        canBeAerialLaunched: options.canBeAerialLaunched ?? true,
+        canJump: options.canJump ?? true,
+      },
     },
     neutralAttack,
   };
@@ -96,6 +140,8 @@ function commands(
   secondAttack = false,
   firstBlock = false,
   secondBlock = false,
+  firstJump = false,
+  secondJump = false,
 ): ReadonlyMap<CombatantId, PlayerCommand> {
   return new Map([
     [
@@ -104,6 +150,7 @@ function commands(
         horizontal: first,
         neutralAttackPressed: firstAttack,
         blockHeld: firstBlock,
+        jumpPressed: firstJump,
       },
     ],
     [
@@ -112,6 +159,7 @@ function commands(
         horizontal: second,
         neutralAttackPressed: secondAttack,
         blockHeld: secondBlock,
+        jumpPressed: secondJump,
       },
     ],
   ]);
@@ -124,6 +172,141 @@ test("combatants move laterally according to abstract commands", () => {
 
   assert.deepEqual(centerPositions(simulation.snapshot()), [29, 71]);
   assert.equal(simulation.snapshot().tickNumber, 1);
+});
+
+test("horizontal movement accelerates up to each combatant's configured speed", () => {
+  const simulation = createSimulation(
+    10,
+    90,
+    120,
+    BASIC_NEUTRAL_ATTACK,
+    BASIC_NEUTRAL_ATTACK,
+    100,
+    {
+      firstMovement: {
+        maxSpeed: 120,
+        acceleration: 600,
+        deceleration: 900,
+      },
+    },
+  );
+
+  for (let tick = 0; tick < 3; tick += 1) {
+    simulation.step(commands(1, 0));
+  }
+  const accelerating = simulation.snapshot().combatants[0];
+  assert.equal(accelerating.horizontalVelocity, 30);
+  assert.equal(accelerating.locomotionState, "walking");
+
+  for (let tick = 0; tick < 20; tick += 1) {
+    simulation.step(commands(1, 0));
+  }
+  assert.equal(simulation.snapshot().combatants[0].horizontalVelocity, 120);
+});
+
+test("horizontal movement decelerates to a stop when input is released", () => {
+  const simulation = createSimulation(
+    20,
+    80,
+    120,
+    BASIC_NEUTRAL_ATTACK,
+    BASIC_NEUTRAL_ATTACK,
+    100,
+    {
+      firstMovement: {
+        maxSpeed: 120,
+        acceleration: 1200,
+        deceleration: 600,
+      },
+    },
+  );
+
+  for (let tick = 0; tick < 6; tick += 1) {
+    simulation.step(commands(1, 0));
+  }
+  assert.equal(simulation.snapshot().combatants[0].horizontalVelocity, 120);
+
+  simulation.step(commands(0, 0));
+  assert.equal(simulation.snapshot().combatants[0].horizontalVelocity, 110);
+  for (let tick = 0; tick < 11; tick += 1) {
+    simulation.step(commands(0, 0));
+  }
+  const stopped = simulation.snapshot().combatants[0];
+  assert.equal(stopped.horizontalVelocity, 0);
+  assert.equal(stopped.locomotionState, "idle");
+});
+
+test("jump input creates a gravity-driven vertical trajectory", () => {
+  const simulation = createSimulation(
+    30,
+    70,
+    60,
+    BASIC_NEUTRAL_ATTACK,
+    BASIC_NEUTRAL_ATTACK,
+    100,
+    {
+      firstJump: {
+        jumpImpulse: 300,
+        gravity: 600,
+        maxFallSpeed: 60,
+      },
+    },
+  );
+
+  simulation.step(commands(0, 0, false, false, false, false, true));
+  const firstTick = simulation.snapshot().combatants[0];
+  assert.equal(firstTick.isGrounded, false);
+  assert.equal(firstTick.locomotionState, "jumping");
+  assert.ok(firstTick.verticalPosition > 0);
+  assert.equal(firstTick.verticalVelocity, 290);
+
+  for (let tick = 0; tick < 39; tick += 1) {
+    simulation.step();
+  }
+  const falling = simulation.snapshot().combatants[0];
+  assert.ok(falling.verticalVelocity < 0);
+  assert.equal(falling.verticalVelocity, -60);
+  assert.ok(falling.verticalPosition > 0);
+});
+
+test("a jump cannot be repeated in midair, and landing restores the jump", () => {
+  const simulation = createSimulation();
+
+  simulation.step(commands(0, 0, false, false, false, false, true));
+  simulation.step(commands(0, 0, false, false, false, false, true));
+  assert.equal(simulation.snapshot().combatants[0].verticalVelocity, 280);
+
+  for (let tick = 0; tick < 100; tick += 1) {
+    simulation.step();
+  }
+  const landed = simulation.snapshot().combatants[0];
+  assert.equal(landed.isGrounded, true);
+  assert.equal(landed.verticalPosition, 0);
+  assert.equal(landed.verticalVelocity, 0);
+  assert.equal(landed.locomotionState, "idle");
+
+  simulation.step(commands(0, 0, false, false, false, false, true));
+  assert.equal(simulation.snapshot().combatants[0].isGrounded, false);
+});
+
+test("a combatant without jump capability ignores jump commands", () => {
+  const simulation = createSimulation(
+    30,
+    70,
+    60,
+    BASIC_NEUTRAL_ATTACK,
+    BASIC_NEUTRAL_ATTACK,
+    100,
+    { firstCanJump: false },
+  );
+
+  simulation.step(commands(0, 0, false, false, false, false, true));
+
+  const combatant = simulation.snapshot().combatants[0];
+  assert.equal(combatant.isGrounded, true);
+  assert.equal(combatant.verticalPosition, 0);
+  assert.equal(combatant.verticalVelocity, 0);
+  assert.equal(combatant.locomotionState, "idle");
 });
 
 test("a neutral attack damages the target only during its active window", () => {
@@ -535,7 +718,12 @@ test("missing commands leave a combatant stationary", () => {
     new Map([
       [
         "player-one",
-        { horizontal: 1, neutralAttackPressed: false, blockHeld: false },
+        {
+          horizontal: 1,
+          neutralAttackPressed: false,
+          blockHeld: false,
+          jumpPressed: false,
+        },
       ],
     ]),
   );
@@ -552,7 +740,12 @@ test("commands for an unknown combatant are rejected", () => {
         new Map([
           [
             "unknown",
-            { horizontal: 1, neutralAttackPressed: false, blockHeld: false },
+            {
+              horizontal: 1,
+              neutralAttackPressed: false,
+              blockHeld: false,
+              jumpPressed: false,
+            },
           ],
         ]),
       ),
