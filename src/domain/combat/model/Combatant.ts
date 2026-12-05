@@ -1,8 +1,15 @@
 import type { HorizontalInput } from "../commands/PlayerCommand.ts";
+import type { ImpactReactionType } from "../actions/ImpactReaction.ts";
 import { Health } from "./Health.ts";
+import { Shield, type ShieldConfig, type ShieldSnapshot } from "./Shield.ts";
 import { validateHurtbox, type HurtboxConfig } from "./Hurtbox.ts";
 
 export type FacingDirection = -1 | 1;
+export type CombatantReactionType = ImpactReactionType | "shield-break";
+
+export interface CombatantCapabilities {
+  readonly canBeAerialLaunched: boolean;
+}
 
 export interface CombatantConfig {
   readonly id: string;
@@ -11,6 +18,8 @@ export interface CombatantConfig {
   readonly hurtbox: HurtboxConfig;
   readonly moveSpeed: number;
   readonly maxHealth: number;
+  readonly shield: ShieldConfig;
+  readonly capabilities: CombatantCapabilities;
 }
 
 export interface CombatantSnapshot {
@@ -21,7 +30,12 @@ export interface CombatantSnapshot {
   readonly moveSpeed: number;
   readonly maxHealth: number;
   readonly currentHealth: number;
+  readonly shield: ShieldSnapshot;
+  readonly capabilities: CombatantCapabilities;
   readonly facing: FacingDirection;
+  readonly isBlockHeld: boolean;
+  readonly isGuarding: boolean;
+  readonly reactionType: CombatantReactionType | null;
   readonly hitstunTicksRemaining: number;
   readonly isDefeated: boolean;
 }
@@ -33,8 +47,12 @@ export class Combatant {
   readonly moveSpeed: number;
   readonly maxHealth: number;
   private readonly health: Health;
+  private readonly shield: Shield;
+  readonly capabilities: CombatantCapabilities;
   private currentCenterX: number;
   private currentFacing: FacingDirection = 1;
+  private currentBlockHeld = false;
+  private currentReactionType: CombatantReactionType | null = null;
   private currentHitstunTicks = 0;
   private knockbackDirection: FacingDirection = 1;
   private knockbackSpeed = 0;
@@ -64,6 +82,13 @@ export class Combatant {
     this.currentCenterX = config.centerX;
     this.health = new Health(config.maxHealth);
     this.maxHealth = this.health.maximum;
+    this.shield = new Shield(config.shield);
+    if (typeof config.capabilities.canBeAerialLaunched !== "boolean") {
+      throw new TypeError("Aerial launch capability must be a boolean.");
+    }
+    this.capabilities = Object.freeze({
+      canBeAerialLaunched: config.capabilities.canBeAerialLaunched,
+    });
   }
 
   get centerX(): number {
@@ -82,6 +107,39 @@ export class Combatant {
     return this.currentHitstunTicks;
   }
 
+  get shieldResistance(): number {
+    return this.shield.resistance;
+  }
+
+  get shieldMaximum(): number {
+    return this.shield.maximum;
+  }
+
+  get shieldBreakStunTicks(): number {
+    return this.shield.breakStunTicks;
+  }
+
+  get reactionType(): CombatantReactionType | null {
+    return this.currentReactionType;
+  }
+
+  get isBlockHeld(): boolean {
+    return this.currentBlockHeld;
+  }
+
+  get isGuarding(): boolean {
+    return (
+      this.currentBlockHeld &&
+      !this.isDefeated &&
+      !this.isInHitstun &&
+      !this.shield.isBroken
+    );
+  }
+
+  get canBeAerialLaunched(): boolean {
+    return this.capabilities.canBeAerialLaunched;
+  }
+
   get isInHitstun(): boolean {
     return this.currentHitstunTicks > 0;
   }
@@ -92,6 +150,10 @@ export class Combatant {
 
   setFacing(direction: FacingDirection): void {
     this.currentFacing = direction;
+  }
+
+  setBlockHeld(blockHeld: boolean): void {
+    this.currentBlockHeld = blockHeld;
   }
 
   move(
@@ -120,6 +182,7 @@ export class Combatant {
   }
 
   startHitReaction(
+    reactionType: ImpactReactionType,
     direction: FacingDirection,
     speed: number,
     durationTicks: number,
@@ -128,9 +191,28 @@ export class Combatant {
       return;
     }
 
+    this.currentReactionType = reactionType;
     this.knockbackDirection = direction;
     this.knockbackSpeed = speed;
     this.currentHitstunTicks = durationTicks;
+  }
+
+  startShieldBreakReaction(durationTicks: number): void {
+    if (this.isDefeated) {
+      return;
+    }
+
+    this.currentReactionType = "shield-break";
+    this.knockbackSpeed = 0;
+    this.currentHitstunTicks = durationTicks;
+  }
+
+  takeShieldDamage(damage: number): boolean {
+    return this.shield.takeDamage(damage);
+  }
+
+  advanceShieldRecovery(): void {
+    this.shield.advanceRecovery();
   }
 
   advanceHitReaction(
@@ -149,6 +231,10 @@ export class Combatant {
       maxCenterX,
     );
     this.currentHitstunTicks -= 1;
+    if (this.currentHitstunTicks === 0) {
+      this.currentReactionType = null;
+      this.knockbackSpeed = 0;
+    }
     return true;
   }
 
@@ -165,7 +251,12 @@ export class Combatant {
       moveSpeed: this.moveSpeed,
       maxHealth: this.maxHealth,
       currentHealth: this.currentHealth,
+      shield: this.shield.snapshot(),
+      capabilities: this.capabilities,
       facing: this.currentFacing,
+      isBlockHeld: this.isBlockHeld,
+      isGuarding: this.isGuarding,
+      reactionType: this.reactionType,
       hitstunTicksRemaining: this.currentHitstunTicks,
       isDefeated: this.isDefeated,
     };

@@ -11,6 +11,7 @@ export class KeyboardCommandSource {
   private readonly playerTwoRight: Phaser.Input.Keyboard.Key;
   private readonly keyboard: Phaser.Input.Keyboard.KeyboardPlugin;
   private readonly playerIds: readonly [CombatantId, CombatantId];
+  private readonly heldBlockCodes = new Set<string>();
   private playerOneAttackPending = false;
   private playerTwoAttackPending = false;
 
@@ -27,6 +28,11 @@ export class KeyboardCommandSource {
     keyboard.on(
       Phaser.Input.Keyboard.Events.ANY_KEY_DOWN,
       this.onAnyKeyDown,
+      this,
+    );
+    keyboard.on(
+      Phaser.Input.Keyboard.Events.ANY_KEY_UP,
+      this.onAnyKeyUp,
       this,
     );
   }
@@ -46,6 +52,7 @@ export class KeyboardCommandSource {
             this.playerOneRight.isDown,
           ),
           neutralAttackPressed: playerOneAttackPressed,
+          blockHeld: this.heldBlockCodes.has("KeyK"),
         },
       ],
       [
@@ -56,6 +63,7 @@ export class KeyboardCommandSource {
             this.playerTwoRight.isDown,
           ),
           neutralAttackPressed: playerTwoAttackPressed,
+          blockHeld: this.heldBlockCodes.has("Numpad2"),
         },
       ],
     ]);
@@ -67,9 +75,19 @@ export class KeyboardCommandSource {
       this.onAnyKeyDown,
       this,
     );
+    this.keyboard.off(
+      Phaser.Input.Keyboard.Events.ANY_KEY_UP,
+      this.onAnyKeyUp,
+      this,
+    );
+    this.heldBlockCodes.clear();
   }
 
   private onAnyKeyDown(event: KeyboardEvent): void {
+    if (event.code === "KeyK" || event.code === "Numpad2") {
+      this.heldBlockCodes.add(event.code);
+    }
+
     if (event.repeat) {
       return;
     }
@@ -79,6 +97,10 @@ export class KeyboardCommandSource {
     } else if (event.code === "Numpad1") {
       this.playerTwoAttackPending = true;
     }
+  }
+
+  private onAnyKeyUp(event: KeyboardEvent): void {
+    this.heldBlockCodes.delete(event.code);
   }
 
   private horizontalInput(leftDown: boolean, rightDown: boolean): -1 | 0 | 1 {
