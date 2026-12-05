@@ -224,3 +224,38 @@ test("animation catalog rejects invalid definitions and duplicate IDs", () => {
     RangeError,
   );
 });
+
+test("animation catalog validates and freezes spritesheet frame mappings", () => {
+  const definition: AnimationDefinition = {
+    id: "mapped",
+    resourceKey: "mapped-sheet",
+    frameCount: 2,
+    frameRate: 12,
+    repeat: false,
+    spritesheet: {
+      url: "/assets/example.png",
+      frameWidth: 256,
+      frameHeight: 256,
+    },
+    frameIndices: [0, 5],
+  };
+  const mappedCatalog = new AnimationCatalog([definition]);
+  const storedDefinition = mappedCatalog.get("mapped");
+
+  assert.deepEqual(storedDefinition.frameIndices, [0, 5]);
+  assert.notStrictEqual(storedDefinition.frameIndices, definition.frameIndices);
+  assert.throws(
+    () =>
+      new AnimationCatalog([
+        { ...definition, frameIndices: [0] },
+      ]),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      new AnimationCatalog([
+        { ...definition, frameIndices: [0, -1] },
+      ]),
+    RangeError,
+  );
+});

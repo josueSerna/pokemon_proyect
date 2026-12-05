@@ -1,11 +1,19 @@
 export type AnimationId = string;
 
+export interface AnimationSpritesheetSource {
+  readonly url: string;
+  readonly frameWidth: number;
+  readonly frameHeight: number;
+}
+
 export interface AnimationDefinition {
   readonly id: AnimationId;
   readonly resourceKey: string;
   readonly frameCount: number;
   readonly frameRate: number;
   readonly repeat: boolean;
+  readonly spritesheet?: AnimationSpritesheetSource;
+  readonly frameIndices?: readonly number[];
 }
 
 export type CombatAnimationState =
@@ -42,7 +50,18 @@ export class AnimationCatalog {
         throw new TypeError(`Duplicate animation ID: ${definition.id}`);
       }
 
-      catalog.set(definition.id, Object.freeze({ ...definition }));
+      catalog.set(
+        definition.id,
+        Object.freeze({
+          ...definition,
+          ...(definition.spritesheet === undefined
+            ? {}
+            : { spritesheet: Object.freeze({ ...definition.spritesheet }) }),
+          ...(definition.frameIndices === undefined
+            ? {}
+            : { frameIndices: Object.freeze([...definition.frameIndices]) }),
+        }),
+      );
     }
 
     this.definitions = catalog;
@@ -79,5 +98,36 @@ export function validateAnimationDefinition(
   }
   if (typeof definition.repeat !== "boolean") {
     throw new TypeError("Animation repeat must be a boolean.");
+  }
+  if (definition.spritesheet !== undefined) {
+    if (definition.spritesheet.url.trim().length === 0) {
+      throw new TypeError("Animation spritesheet URLs must not be empty.");
+    }
+    if (
+      !Number.isInteger(definition.spritesheet.frameWidth) ||
+      definition.spritesheet.frameWidth <= 0 ||
+      !Number.isInteger(definition.spritesheet.frameHeight) ||
+      definition.spritesheet.frameHeight <= 0
+    ) {
+      throw new RangeError(
+        "Animation spritesheet frame dimensions must be positive integers.",
+      );
+    }
+  }
+  if (definition.frameIndices !== undefined) {
+    if (definition.frameIndices.length !== definition.frameCount) {
+      throw new RangeError(
+        "Animation frame indices must match the logical frame count.",
+      );
+    }
+    if (
+      definition.frameIndices.some(
+        (frameIndex) => !Number.isInteger(frameIndex) || frameIndex < 0,
+      )
+    ) {
+      throw new RangeError(
+        "Animation source frame indices must be non-negative integers.",
+      );
+    }
   }
 }
