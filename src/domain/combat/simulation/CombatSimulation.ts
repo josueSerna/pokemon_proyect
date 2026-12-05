@@ -11,9 +11,9 @@ import {
 } from "../actions/NeutralAttackDefinition.ts";
 import type { ImpactReactionType } from "../actions/ImpactReaction.ts";
 import {
-  createHorizontalHitbox,
-  overlapsHurtbox,
-  type HorizontalHitboxBounds,
+  createOrientedBoxBounds,
+  overlapsBoxes,
+  type BoxBounds,
 } from "../collision/HorizontalHitbox.ts";
 import { resolveHorizontalCollision } from "../collision/resolveHorizontalCollision.ts";
 import {
@@ -26,6 +26,7 @@ import {
   validateWorldBounds,
   type WorldBounds,
 } from "../model/WorldBounds.ts";
+import { HURTBOX_ZONES } from "../model/Hurtbox.ts";
 import { SIMULATION_TICK_DURATION_SECONDS } from "./SimulationTime.ts";
 
 export interface CombatSimulationParticipant {
@@ -35,7 +36,8 @@ export interface CombatSimulationParticipant {
 
 export interface ActiveHitboxSnapshot {
   readonly attackerId: CombatantId;
-  readonly bounds: HorizontalHitboxBounds;
+  readonly hitboxIndex: number;
+  readonly bounds: BoxBounds;
 }
 
 export interface AttackHitEvent {
@@ -178,6 +180,7 @@ export class CombatSimulation {
       combatants: this.combatants.map((combatant) => combatant.snapshot()),
       activeHitboxes: this.activeHitboxes.map((hitbox) => ({
         attackerId: hitbox.attackerId,
+        hitboxIndex: hitbox.hitboxIndex,
         bounds: { ...hitbox.bounds },
       })),
     };
@@ -258,6 +261,7 @@ export class CombatSimulation {
     for (const combatant of this.combatants) {
       const command = commands.get(combatant.id) ?? NEUTRAL_COMMAND;
       combatant.setBlockHeld(command.blockHeld);
+      combatant.setCrouchHeld(command.crouchHeld);
 
       if (
         command.horizontal !== 0 &&
@@ -389,19 +393,50 @@ export class CombatSimulation {
         continue;
       }
 
-      const bounds = createHorizontalHitbox(
-        attacker.centerX,
-        attacker.halfWidth,
-        attack.direction,
-        attack.definition.hitboxReach,
-      );
-      hitboxes.push({ attackerId: attacker.id, bounds });
+      const activeTick = attack.elapsedTicks - attack.definition.startupTicks;
+      const activeHitboxes = attack.definition.hitboxes
+        .map((definition, hitboxIndex) => ({
+          definition,
+          hitboxIndex,
+        }))
+        .filter(
+          ({ definition }) =>
+            activeTick >= definition.activeStartTick &&
+            activeTick < definition.activeEndTick,
+        )
+        .map(({ definition, hitboxIndex }) => {
+          const bounds = createOrientedBoxBounds(
+            attacker.centerX,
+            attacker.verticalPosition,
+            attack.direction,
+            definition,
+          );
+          const hitbox = {
+            attackerId: attacker.id,
+            hitboxIndex,
+            bounds,
+          };
+          hitboxes.push(hitbox);
+          return hitbox;
+        });
 
       const target = this.getOpponent(attacker);
       if (
         target.isDefeated ||
         attack.hitsApplied >= attack.definition.maxHitsPerActivation ||
-        !overlapsHurtbox(bounds, target.centerX, target.hurtbox.halfWidth)
+        !activeHitboxes.some((activeHitbox) =>
+          HURTBOX_ZONES.some((zone) =>
+            overlapsBoxes(
+              activeHitbox.bounds,
+              createOrientedBoxBounds(
+                target.centerX,
+                target.verticalPosition,
+                target.facing,
+                target.activeHurtboxes[zone],
+              ),
+            ),
+          ),
+        )
       ) {
         continue;
       }
@@ -534,6 +569,7 @@ export class CombatSimulation {
           command.horizontal !== 1) ||
         typeof command.neutralAttackPressed !== "boolean" ||
         typeof command.blockHeld !== "boolean" ||
+        typeof command.crouchHeld !== "boolean" ||
         typeof command.jumpPressed !== "boolean" ||
         (command.dashPressed !== -1 &&
           command.dashPressed !== 0 &&
@@ -542,7 +578,6 @@ export class CombatSimulation {
         throw new TypeError(`Invalid command for combatant: ${combatantId}`);
       }
     }
-
   }
 }
 
@@ -555,6 +590,9 @@ function freezeAttackDefinition(
 ): NeutralAttackDefinition {
   return Object.freeze({
     ...definition,
+    hitboxes: Object.freeze(
+      definition.hitboxes.map((hitbox) => Object.freeze({ ...hitbox })),
+    ),
     reaction: Object.freeze({ ...definition.reaction }),
   });
 }

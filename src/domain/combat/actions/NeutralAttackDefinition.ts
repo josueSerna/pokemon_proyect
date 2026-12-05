@@ -1,4 +1,13 @@
 import type { ImpactReactionDefinition } from "./ImpactReaction.ts";
+import {
+  validateRelativeBox,
+  type RelativeBoxConfig,
+} from "../model/Hurtbox.ts";
+
+export interface AttackHitboxDefinition extends RelativeBoxConfig {
+  readonly activeStartTick: number;
+  readonly activeEndTick: number;
+}
 
 export interface NeutralAttackDefinition {
   readonly damage: number;
@@ -6,7 +15,7 @@ export interface NeutralAttackDefinition {
   readonly startupTicks: number;
   readonly activeTicks: number;
   readonly recoveryTicks: number;
-  readonly hitboxReach: number;
+  readonly hitboxes: readonly AttackHitboxDefinition[];
   readonly maxHitsPerActivation: number;
   readonly hitstopTicks: number;
   readonly reaction: ImpactReactionDefinition;
@@ -32,8 +41,22 @@ export function validateNeutralAttackDefinition(
   if (!Number.isInteger(attack.recoveryTicks) || attack.recoveryTicks < 0) {
     throw new RangeError("Attack recovery must be a non-negative integer number of ticks.");
   }
-  if (!Number.isFinite(attack.hitboxReach) || attack.hitboxReach <= 0) {
-    throw new RangeError("Attack hitbox reach must be finite and positive.");
+  if (!Array.isArray(attack.hitboxes) || attack.hitboxes.length === 0) {
+    throw new TypeError("An attack must define at least one hitbox.");
+  }
+  for (const hitbox of attack.hitboxes) {
+    validateRelativeBox(hitbox, "Attack hitbox");
+    if (
+      !Number.isInteger(hitbox.activeStartTick) ||
+      !Number.isInteger(hitbox.activeEndTick) ||
+      hitbox.activeStartTick < 0 ||
+      hitbox.activeEndTick <= hitbox.activeStartTick ||
+      hitbox.activeEndTick > attack.activeTicks
+    ) {
+      throw new RangeError(
+        "Hitbox active ticks must be an increasing interval within the attack's active phase.",
+      );
+    }
   }
   if (
     !Number.isInteger(attack.maxHitsPerActivation) ||

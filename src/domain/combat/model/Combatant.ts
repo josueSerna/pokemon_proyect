@@ -11,7 +11,12 @@ import {
   type MovementConfig,
 } from "./Locomotion.ts";
 import { Shield, type ShieldConfig, type ShieldSnapshot } from "./Shield.ts";
-import { validateHurtbox, type HurtboxConfig } from "./Hurtbox.ts";
+import {
+  validateHurtboxes,
+  type HurtboxConfig,
+  type HurtboxStance,
+  type HurtboxStanceConfig,
+} from "./Hurtbox.ts";
 
 export type FacingDirection = -1 | 1;
 export type CombatantReactionType = ImpactReactionType | "shield-break";
@@ -25,7 +30,7 @@ export interface CombatantConfig {
   readonly id: string;
   readonly centerX: number;
   readonly halfWidth: number;
-  readonly hurtbox: HurtboxConfig;
+  readonly hurtboxes: HurtboxConfig;
   readonly movement: MovementConfig;
   readonly jump: JumpConfig;
   readonly dash: DashConfig;
@@ -38,7 +43,8 @@ export interface CombatantSnapshot {
   readonly id: string;
   readonly centerX: number;
   readonly halfWidth: number;
-  readonly hurtbox: HurtboxConfig;
+  readonly hurtboxStance: HurtboxStance;
+  readonly activeHurtboxes: HurtboxStanceConfig;
   readonly horizontalVelocity: number;
   readonly verticalPosition: number;
   readonly verticalVelocity: number;
@@ -63,7 +69,7 @@ export interface CombatantSnapshot {
 export class Combatant {
   readonly id: string;
   readonly halfWidth: number;
-  readonly hurtbox: HurtboxConfig;
+  readonly hurtboxes: HurtboxConfig;
   readonly maxHealth: number;
   private readonly health: Health;
   private readonly shield: Shield;
@@ -80,6 +86,7 @@ export class Combatant {
   private currentDashDirection: FacingDirection | null = null;
   private currentFacing: FacingDirection = 1;
   private currentBlockHeld = false;
+  private currentCrouchHeld = false;
   private currentReactionType: CombatantReactionType | null = null;
   private currentHitstunTicks = 0;
   private knockbackDirection: FacingDirection = 1;
@@ -95,7 +102,7 @@ export class Combatant {
     if (!Number.isFinite(config.halfWidth) || config.halfWidth <= 0) {
       throw new RangeError("A combatant half-width must be finite and positive.");
     }
-    validateHurtbox(config.hurtbox);
+    validateHurtboxes(config.hurtboxes);
     validateMovementConfig(config.movement);
     validateJumpConfig(config.jump);
     validateDashConfig(config.dash);
@@ -105,7 +112,7 @@ export class Combatant {
 
     this.id = config.id;
     this.halfWidth = config.halfWidth;
-    this.hurtbox = Object.freeze({ halfWidth: config.hurtbox.halfWidth });
+    this.hurtboxes = freezeHurtboxes(config.hurtboxes);
     this.movement = Object.freeze({ ...config.movement });
     this.jump = Object.freeze({ ...config.jump });
     this.dash = Object.freeze({ ...config.dash });
@@ -170,8 +177,19 @@ export class Combatant {
     if (!this.isGrounded) {
       return "jumping";
     }
-
     return this.currentHorizontalVelocity === 0 ? "idle" : "walking";
+  }
+
+  get hurtboxStance(): HurtboxStance {
+    if (!this.isGrounded) {
+      return "jump";
+    }
+
+    return this.currentCrouchHeld ? "crouch" : "idle";
+  }
+
+  get activeHurtboxes(): HurtboxStanceConfig {
+    return this.hurtboxes[this.hurtboxStance];
   }
 
   get currentHealth(): number {
@@ -233,6 +251,10 @@ export class Combatant {
 
   setBlockHeld(blockHeld: boolean): void {
     this.currentBlockHeld = blockHeld;
+  }
+
+  setCrouchHeld(crouchHeld: boolean): void {
+    this.currentCrouchHeld = crouchHeld;
   }
 
   tryStartDash(direction: FacingDirection): boolean {
@@ -443,7 +465,8 @@ export class Combatant {
       id: this.id,
       centerX: this.currentCenterX,
       halfWidth: this.halfWidth,
-      hurtbox: this.hurtbox,
+      hurtboxStance: this.hurtboxStance,
+      activeHurtboxes: this.activeHurtboxes,
       horizontalVelocity: this.currentHorizontalVelocity,
       verticalPosition: this.currentVerticalPosition,
       verticalVelocity: this.currentVerticalVelocity,
@@ -471,6 +494,23 @@ export class Combatant {
     this.currentDashDirection = null;
     this.currentHorizontalVelocity = 0;
   }
+}
+
+function freezeHurtboxes(hurtboxes: HurtboxConfig): HurtboxConfig {
+  const freezeStance = (
+    stance: HurtboxStanceConfig,
+  ): HurtboxStanceConfig =>
+    Object.freeze({
+      head: Object.freeze({ ...stance.head }),
+      torso: Object.freeze({ ...stance.torso }),
+      feet: Object.freeze({ ...stance.feet }),
+    });
+
+  return Object.freeze({
+    idle: freezeStance(hurtboxes.idle),
+    crouch: freezeStance(hurtboxes.crouch),
+    jump: freezeStance(hurtboxes.jump),
+  });
 }
 
 function moveTowards(current: number, target: number, maxDelta: number): number {

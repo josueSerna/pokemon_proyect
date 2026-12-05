@@ -18,6 +18,10 @@ import type {
   JumpConfig,
   MovementConfig,
 } from "../../src/domain/combat/model/Locomotion.ts";
+import {
+  validateHurtboxes,
+  type HurtboxConfig,
+} from "../../src/domain/combat/model/Hurtbox.ts";
 import type { ShieldConfig } from "../../src/domain/combat/model/Shield.ts";
 
 const bounds = { minX: 0, maxX: 100 };
@@ -25,6 +29,23 @@ const DEFAULT_TEST_MOVEMENT: MovementConfig = {
   maxSpeed: 60,
   acceleration: 3600,
   deceleration: 3600,
+};
+const TEST_HURTBOXES: HurtboxConfig = {
+  idle: {
+    head: { offsetX: 0, offsetY: 105, width: 16, height: 20 },
+    torso: { offsetX: 0, offsetY: 60, width: 16, height: 56 },
+    feet: { offsetX: 0, offsetY: 14, width: 20, height: 28 },
+  },
+  crouch: {
+    head: { offsetX: 0, offsetY: 66, width: 16, height: 18 },
+    torso: { offsetX: 0, offsetY: 38, width: 16, height: 36 },
+    feet: { offsetX: 0, offsetY: 12, width: 20, height: 24 },
+  },
+  jump: {
+    head: { offsetX: 0, offsetY: 126, width: 16, height: 20 },
+    torso: { offsetX: 0, offsetY: 82, width: 16, height: 56 },
+    feet: { offsetX: 0, offsetY: 30, width: 20, height: 28 },
+  },
 };
 const DEFAULT_TEST_JUMP: JumpConfig = {
   jumpImpulse: 300,
@@ -61,6 +82,8 @@ function createSimulation(
     readonly secondJump?: JumpConfig;
     readonly firstDash?: DashConfig;
     readonly secondDash?: DashConfig;
+    readonly firstHurtboxes?: HurtboxConfig;
+    readonly secondHurtboxes?: HurtboxConfig;
   } = {},
 ): CombatSimulation {
   return new CombatSimulation(bounds, [
@@ -69,6 +92,7 @@ function createSimulation(
       movement: options.firstMovement,
       jump: options.firstJump,
       dash: options.firstDash,
+      hurtboxes: options.firstHurtboxes,
     }),
     participant(
       "player-two",
@@ -83,6 +107,7 @@ function createSimulation(
         movement: options.secondMovement,
         jump: options.secondJump,
         dash: options.secondDash,
+        hurtboxes: options.secondHurtboxes,
       },
     ),
   ]);
@@ -101,6 +126,7 @@ function participant(
     readonly movement?: MovementConfig;
     readonly jump?: JumpConfig;
     readonly dash?: DashConfig;
+    readonly hurtboxes?: HurtboxConfig;
   } = {},
 ): CombatSimulationParticipant {
   return {
@@ -108,7 +134,7 @@ function participant(
       id,
       centerX,
       halfWidth: 10,
-      hurtbox: { halfWidth: 8 },
+      hurtboxes: options.hurtboxes ?? TEST_HURTBOXES,
       movement:
         options.movement ?? {
           ...DEFAULT_TEST_MOVEMENT,
@@ -132,7 +158,20 @@ function participant(
 function attack(
   overrides: Partial<NeutralAttackDefinition> = {},
 ): NeutralAttackDefinition {
-  return { ...BASIC_NEUTRAL_ATTACK, hitstopTicks: 0, ...overrides };
+  const activeTicks = overrides.activeTicks ?? BASIC_NEUTRAL_ATTACK.activeTicks;
+  const hitboxes =
+    overrides.hitboxes ??
+    BASIC_NEUTRAL_ATTACK.hitboxes.map((hitbox) => ({
+      ...hitbox,
+      activeEndTick: Math.min(hitbox.activeEndTick, activeTicks),
+    }));
+
+  return {
+    ...BASIC_NEUTRAL_ATTACK,
+    hitstopTicks: 0,
+    ...overrides,
+    hitboxes,
+  };
 }
 
 function reaction(
@@ -156,6 +195,8 @@ function commands(
   secondJump = false,
   firstDash: -1 | 0 | 1 = 0,
   secondDash: -1 | 0 | 1 = 0,
+  firstCrouch = false,
+  secondCrouch = false,
 ): ReadonlyMap<CombatantId, PlayerCommand> {
   return new Map([
     [
@@ -164,6 +205,7 @@ function commands(
         horizontal: first,
         neutralAttackPressed: firstAttack,
         blockHeld: firstBlock,
+        crouchHeld: firstCrouch,
         jumpPressed: firstJump,
         dashPressed: firstDash,
       },
@@ -174,6 +216,7 @@ function commands(
         horizontal: second,
         neutralAttackPressed: secondAttack,
         blockHeld: secondBlock,
+        crouchHeld: secondCrouch,
         jumpPressed: secondJump,
         dashPressed: secondDash,
       },
@@ -323,6 +366,183 @@ test("a combatant without jump capability ignores jump commands", () => {
   assert.equal(combatant.verticalPosition, 0);
   assert.equal(combatant.verticalVelocity, 0);
   assert.equal(combatant.locomotionState, "idle");
+});
+
+test("hurtboxes switch only between idle, crouch, and jump stances", () => {
+  const simulation = createSimulation();
+
+  assert.equal(simulation.snapshot().combatants[0].hurtboxStance, "idle");
+  assert.deepEqual(
+    simulation.snapshot().combatants[0].activeHurtboxes,
+    TEST_HURTBOXES.idle,
+  );
+
+  simulation.step(commands(0, 0, false, false, false, false, false, false, 0, 0, true));
+  assert.equal(simulation.snapshot().combatants[0].hurtboxStance, "crouch");
+  assert.deepEqual(
+    simulation.snapshot().combatants[0].activeHurtboxes,
+    TEST_HURTBOXES.crouch,
+  );
+
+  simulation.step(commands(0, 0, false, false, false, false, true, false, 0, 0, true));
+  assert.equal(simulation.snapshot().combatants[0].hurtboxStance, "jump");
+  assert.deepEqual(
+    simulation.snapshot().combatants[0].activeHurtboxes,
+    TEST_HURTBOXES.jump,
+  );
+
+  for (let tick = 0; tick < 100; tick += 1) {
+    simulation.step();
+  }
+  assert.equal(simulation.snapshot().combatants[0].hurtboxStance, "idle");
+});
+
+test("each combatant can use independent hurtbox dimensions", () => {
+  const firstHurtboxes: HurtboxConfig = {
+    ...TEST_HURTBOXES,
+    idle: {
+      ...TEST_HURTBOXES.idle,
+      torso: { ...TEST_HURTBOXES.idle.torso, width: 30 },
+    },
+  };
+  const secondHurtboxes: HurtboxConfig = {
+    ...TEST_HURTBOXES,
+    idle: {
+      ...TEST_HURTBOXES.idle,
+      torso: { ...TEST_HURTBOXES.idle.torso, width: 42 },
+    },
+  };
+  const simulation = createSimulation(
+    20,
+    80,
+    60,
+    BASIC_NEUTRAL_ATTACK,
+    BASIC_NEUTRAL_ATTACK,
+    100,
+    { firstHurtboxes, secondHurtboxes },
+  );
+
+  const [first, second] = simulation.snapshot().combatants;
+  assert.equal(first?.activeHurtboxes.torso.width, 30);
+  assert.equal(second?.activeHurtboxes.torso.width, 42);
+});
+
+test("hurtbox configurations reject additional stances and zones", () => {
+  const withExtraStance = {
+    ...TEST_HURTBOXES,
+    dash: TEST_HURTBOXES.idle,
+  };
+  const idleWithExtraZone = {
+    ...TEST_HURTBOXES.idle,
+    arms: TEST_HURTBOXES.idle.torso,
+  };
+  const withExtraZone = {
+    ...TEST_HURTBOXES,
+    idle: idleWithExtraZone,
+  };
+
+  assert.throws(() => validateHurtboxes(withExtraStance), TypeError);
+  assert.throws(() => validateHurtboxes(withExtraZone), TypeError);
+});
+
+test("attacks collide with head, torso, and feet using their configured geometry", () => {
+  const targetZones = [
+    { offsetY: 105, height: 10 },
+    { offsetY: 60, height: 10 },
+    { offsetY: 14, height: 10 },
+  ];
+
+  for (const zone of targetZones) {
+    const zoneAttack = attack({
+      startupTicks: 0,
+      activeTicks: 1,
+      recoveryTicks: 0,
+      hitboxes: [
+        {
+          offsetX: 82,
+          offsetY: zone.offsetY,
+          width: 100,
+          height: zone.height,
+          activeStartTick: 0,
+          activeEndTick: 1,
+        },
+      ],
+    });
+    const simulation = createSimulation(30, 70, 60, zoneAttack);
+
+    assert.equal(simulation.step(commands(0, 0, true))[0]?.type, "attack-hit");
+  }
+});
+
+test("crouching switches to crouch hurtboxes and can evade a high hitbox", () => {
+  const highAttack = attack({
+    startupTicks: 0,
+    activeTicks: 1,
+    recoveryTicks: 0,
+    hitboxes: [
+      {
+        offsetX: 82,
+        offsetY: 105,
+        width: 100,
+        height: 10,
+        activeStartTick: 0,
+        activeEndTick: 1,
+      },
+    ],
+  });
+  const simulation = createSimulation(30, 70, 60, highAttack);
+
+  assert.deepEqual(
+    simulation.step(commands(0, 0, true, false, false, false, false, false, 0, 0, false, true)),
+    [],
+  );
+  assert.equal(simulation.snapshot().combatants[1].hurtboxStance, "crouch");
+  assert.equal(simulation.snapshot().combatants[1].currentHealth, 100);
+});
+
+test("multiple hitboxes use their own orientation, dimensions, and active ticks", () => {
+  const layeredAttack = attack({
+    startupTicks: 0,
+    activeTicks: 2,
+    recoveryTicks: 1,
+    hitboxes: [
+      {
+        offsetX: 20,
+        offsetY: 60,
+        width: 10,
+        height: 10,
+        activeStartTick: 0,
+        activeEndTick: 1,
+      },
+      {
+        offsetX: 40,
+        offsetY: 60,
+        width: 20,
+        height: 10,
+        activeStartTick: 1,
+        activeEndTick: 2,
+      },
+    ],
+  });
+  const simulation = createSimulation(70, 30, 60, layeredAttack);
+
+  assert.deepEqual(simulation.step(commands(0, 0, true)), []);
+  const firstTickHitbox = simulation.snapshot().activeHitboxes[0];
+  assert.equal(firstTickHitbox?.hitboxIndex, 0);
+  assert.equal(
+    firstTickHitbox?.bounds.maxX - firstTickHitbox?.bounds.minX,
+    10,
+  );
+  assert.equal(firstTickHitbox?.bounds.minX, 45);
+
+  assert.equal(simulation.step()[0]?.type, "attack-hit");
+  const secondTickHitbox = simulation.snapshot().activeHitboxes[0];
+  assert.equal(secondTickHitbox?.hitboxIndex, 1);
+  assert.equal(secondTickHitbox?.bounds.maxX - secondTickHitbox?.bounds.minX, 20);
+  assert.equal(secondTickHitbox?.bounds.maxX, 40);
+
+  simulation.step();
+  assert.equal(simulation.snapshot().activeHitboxes.length, 0);
 });
 
 test("forward dash moves toward the nearest opponent for either player", () => {
@@ -495,7 +715,6 @@ test("a hit reaction interrupts an active dash", () => {
     startupTicks: 0,
     activeTicks: 2,
     recoveryTicks: 1,
-    hitboxReach: 80,
     reaction: reaction({ hitstunTicks: 3, knockbackSpeed: 60 }),
   });
   const simulation = createSimulation(
@@ -557,7 +776,16 @@ test("an attack cannot deal damage during recovery even if the target enters its
     startupTicks: 0,
     activeTicks: 1,
     recoveryTicks: 3,
-    hitboxReach: 5,
+    hitboxes: [
+      {
+        offsetX: 20,
+        offsetY: 56,
+        width: 20,
+        height: 44,
+        activeStartTick: 0,
+        activeEndTick: 1,
+      },
+    ],
   });
   const simulation = createSimulation(30, 70, 1200, shortRangeAttack);
 
@@ -929,6 +1157,7 @@ test("missing commands leave a combatant stationary", () => {
           horizontal: 1,
           neutralAttackPressed: false,
           blockHeld: false,
+          crouchHeld: false,
           jumpPressed: false,
           dashPressed: 0,
         },
@@ -952,6 +1181,7 @@ test("commands for an unknown combatant are rejected", () => {
               horizontal: 1,
               neutralAttackPressed: false,
               blockHeld: false,
+              crouchHeld: false,
               jumpPressed: false,
               dashPressed: 0,
             },

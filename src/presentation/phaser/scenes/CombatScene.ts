@@ -9,9 +9,17 @@ import {
 } from "../../../domain/combat/simulation/CombatSimulation.ts";
 import { FixedStepClock } from "../../../domain/combat/simulation/FixedStepClock.ts";
 import type { WorldBounds } from "../../../domain/combat/model/WorldBounds.ts";
+import {
+  HURTBOX_ZONES,
+  type HurtboxZone,
+} from "../../../domain/combat/model/Hurtbox.ts";
 import { KeyboardCommandSource } from "../../../infrastructure/input/KeyboardCommandSource.ts";
 import { HealthBarView } from "../hud/HealthBarView.ts";
 import { ShieldBarView } from "../hud/ShieldBarView.ts";
+import {
+  TEMPORARY_PLAYER_ONE_HURTBOXES,
+  TEMPORARY_PLAYER_TWO_HURTBOXES,
+} from "../../../content/combatants/temporaryHurtboxes.ts";
 
 const PLAYER_ONE_ID = "player-one";
 const PLAYER_TWO_ID = "player-two";
@@ -23,6 +31,11 @@ const MAX_HEALTH = 100;
 const STAGE_BOUNDS: WorldBounds = Object.freeze({ minX: 70, maxX: 890 });
 const PLAYER_ONE_COLOR = 0x38bdf8;
 const PLAYER_TWO_COLOR = 0xf97316;
+const HURTBOX_ZONE_COLORS: Readonly<Record<HurtboxZone, number>> = {
+  head: 0xfacc15,
+  torso: 0x22c55e,
+  feet: 0xe879f9,
+};
 
 export class CombatScene extends Phaser.Scene {
   private readonly clock = new FixedStepClock();
@@ -36,10 +49,12 @@ export class CombatScene extends Phaser.Scene {
   private playerTwoHealth!: HealthBarView;
   private playerOneShield!: ShieldBarView;
   private playerTwoShield!: ShieldBarView;
-  private playerOneAttackVisual!: Phaser.GameObjects.Rectangle;
-  private playerTwoAttackVisual!: Phaser.GameObjects.Rectangle;
+  private playerOneAttackVisual!: Phaser.GameObjects.Graphics;
+  private playerTwoAttackVisual!: Phaser.GameObjects.Graphics;
   private playerOneGuardVisual!: Phaser.GameObjects.Rectangle;
   private playerTwoGuardVisual!: Phaser.GameObjects.Rectangle;
+  private playerOneHurtboxes!: Record<HurtboxZone, Phaser.GameObjects.Rectangle>;
+  private playerTwoHurtboxes!: Record<HurtboxZone, Phaser.GameObjects.Rectangle>;
 
   constructor() {
     super("combat");
@@ -57,7 +72,7 @@ export class CombatScene extends Phaser.Scene {
           id: PLAYER_ONE_ID,
           centerX: 300,
           halfWidth: PLAYER_HALF_WIDTH,
-          hurtbox: { halfWidth: 24 },
+          hurtboxes: TEMPORARY_PLAYER_ONE_HURTBOXES,
           movement: {
             maxSpeed: 300,
             acceleration: 1800,
@@ -89,7 +104,7 @@ export class CombatScene extends Phaser.Scene {
           id: PLAYER_TWO_ID,
           centerX: 660,
           halfWidth: PLAYER_HALF_WIDTH,
-          hurtbox: { halfWidth: 24 },
+          hurtboxes: TEMPORARY_PLAYER_TWO_HURTBOXES,
           movement: {
             maxSpeed: 300,
             acceleration: 1800,
@@ -207,15 +222,28 @@ export class CombatScene extends Phaser.Scene {
       "ESCUDO JUGADOR 2",
       true,
     );
+    const legend = [
+      { zone: "head", label: "Cabeza", x: 360 },
+      { zone: "torso", label: "Torso", x: 460 },
+      { zone: "feet", label: "Pies", x: 550 },
+    ] as const;
+    for (const item of legend) {
+      const color = HURTBOX_ZONE_COLORS[item.zone];
+      this.add.rectangle(item.x, 211, 12, 12, color, 0.35).setStrokeStyle(
+        1,
+        color,
+      );
+      this.add.text(item.x + 10, 211, item.label, {
+        color: "#cbd5e1",
+        fontFamily: "Arial, sans-serif",
+        fontSize: "12px",
+      }).setOrigin(0, 0.5);
+    }
   }
 
   private createCombatants(): void {
-    this.playerOneAttackVisual = this.add
-      .rectangle(0, 0, 1, 44, 0xfacc15, 0.55)
-      .setVisible(false);
-    this.playerTwoAttackVisual = this.add
-      .rectangle(0, 0, 1, 44, 0xfacc15, 0.55)
-      .setVisible(false);
+    this.playerOneAttackVisual = this.add.graphics().setDepth(1);
+    this.playerTwoAttackVisual = this.add.graphics().setDepth(1);
     this.playerOneGuardVisual = this.add
       .rectangle(0, 0, 12, 72, 0x67e8f9, 0.65)
       .setVisible(false);
@@ -252,6 +280,8 @@ export class CombatScene extends Phaser.Scene {
         fontStyle: "bold",
       })
       .setOrigin(0.5);
+    this.playerOneHurtboxes = this.createHurtboxVisuals();
+    this.playerTwoHurtboxes = this.createHurtboxVisuals();
   }
 
   private renderSimulation(): void {
@@ -260,21 +290,33 @@ export class CombatScene extends Phaser.Scene {
 
     this.playerOne.setPosition(
       playerOne.centerX,
-      FLOOR_Y - PLAYER_HEIGHT / 2 - playerOne.verticalPosition,
+      FLOOR_Y -
+        this.getVisualHeight(playerOne) / 2 -
+        playerOne.verticalPosition,
     );
     this.playerTwo.setPosition(
       playerTwo.centerX,
-      FLOOR_Y - PLAYER_HEIGHT / 2 - playerTwo.verticalPosition,
+      FLOOR_Y -
+        this.getVisualHeight(playerTwo) / 2 -
+        playerTwo.verticalPosition,
     );
+    this.playerOne.setSize(PLAYER_WIDTH, this.getVisualHeight(playerOne));
+    this.playerTwo.setSize(PLAYER_WIDTH, this.getVisualHeight(playerTwo));
     this.playerOne.setAlpha(playerOne.isDefeated ? 0.45 : 1);
     this.playerTwo.setAlpha(playerTwo.isDefeated ? 0.45 : 1);
     this.playerOneLabel.setPosition(
       playerOne.centerX,
-      FLOOR_Y - PLAYER_HEIGHT - 18 - playerOne.verticalPosition,
+      FLOOR_Y -
+        this.getVisualHeight(playerOne) -
+        18 -
+        playerOne.verticalPosition,
     );
     this.playerTwoLabel.setPosition(
       playerTwo.centerX,
-      FLOOR_Y - PLAYER_HEIGHT - 18 - playerTwo.verticalPosition,
+      FLOOR_Y -
+        this.getVisualHeight(playerTwo) -
+        18 -
+        playerTwo.verticalPosition,
     );
     this.playerOneHealth.update(
       playerOne.currentHealth,
@@ -296,8 +338,46 @@ export class CombatScene extends Phaser.Scene {
     );
     this.renderGuardVisual(this.playerOneGuardVisual, playerOne);
     this.renderGuardVisual(this.playerTwoGuardVisual, playerTwo);
+    this.renderHurtboxes(this.playerOneHurtboxes, playerOne);
+    this.renderHurtboxes(this.playerTwoHurtboxes, playerTwo);
 
     this.renderAttackHitboxes(snapshot.activeHitboxes);
+  }
+
+  private createHurtboxVisuals(): Record<HurtboxZone, Phaser.GameObjects.Rectangle> {
+    const createZone = (zone: HurtboxZone): Phaser.GameObjects.Rectangle => {
+      const color = HURTBOX_ZONE_COLORS[zone];
+      return this.add
+        .rectangle(0, 0, 1, 1, color, 0.2)
+        .setStrokeStyle(2, color, 0.9);
+    };
+
+    return {
+      head: createZone("head"),
+      torso: createZone("torso"),
+      feet: createZone("feet"),
+    };
+  }
+
+  private renderHurtboxes(
+    visuals: Record<HurtboxZone, Phaser.GameObjects.Rectangle>,
+    combatant: CombatSimulationSnapshot["combatants"][number],
+  ): void {
+    for (const zone of HURTBOX_ZONES) {
+      const box = combatant.activeHurtboxes[zone];
+      visuals[zone]
+        .setSize(box.width, box.height)
+        .setPosition(
+          combatant.centerX + combatant.facing * box.offsetX,
+          FLOOR_Y - combatant.verticalPosition - box.offsetY,
+        );
+    }
+  }
+
+  private getVisualHeight(
+    combatant: CombatSimulationSnapshot["combatants"][number],
+  ): number {
+    return combatant.hurtboxStance === "crouch" ? 72 : PLAYER_HEIGHT;
   }
 
   private renderGuardVisual(
@@ -309,7 +389,7 @@ export class CombatScene extends Phaser.Scene {
         combatant.centerX +
           combatant.facing * (combatant.halfWidth + 8),
         FLOOR_Y -
-          PLAYER_HEIGHT / 2 -
+          this.getVisualHeight(combatant) / 2 -
           combatant.verticalPosition,
       )
       .setVisible(combatant.isGuarding);
@@ -318,25 +398,28 @@ export class CombatScene extends Phaser.Scene {
   private renderAttackHitboxes(
     hitboxes: readonly ActiveHitboxSnapshot[],
   ): void {
-    this.playerOneAttackVisual.setVisible(false);
-    this.playerTwoAttackVisual.setVisible(false);
+    this.playerOneAttackVisual.clear();
+    this.playerTwoAttackVisual.clear();
 
     for (const hitbox of hitboxes) {
-      const attacker =
-        hitbox.attackerId === PLAYER_ONE_ID
-          ? this.playerOne
-          : this.playerTwo;
       const visual =
         hitbox.attackerId === PLAYER_ONE_ID
           ? this.playerOneAttackVisual
           : this.playerTwoAttackVisual;
-      visual
-        .setSize(hitbox.bounds.maxX - hitbox.bounds.minX, 44)
-        .setPosition(
-          (hitbox.bounds.minX + hitbox.bounds.maxX) / 2,
-          attacker.y,
-        )
-        .setVisible(true);
+      visual.fillStyle(0xfacc15, 0.4);
+      visual.lineStyle(2, 0xfacc15, 0.9);
+      visual.fillRect(
+        hitbox.bounds.minX,
+        FLOOR_Y - hitbox.bounds.maxY,
+        hitbox.bounds.maxX - hitbox.bounds.minX,
+        hitbox.bounds.maxY - hitbox.bounds.minY,
+      );
+      visual.strokeRect(
+        hitbox.bounds.minX,
+        FLOOR_Y - hitbox.bounds.maxY,
+        hitbox.bounds.maxX - hitbox.bounds.minX,
+        hitbox.bounds.maxY - hitbox.bounds.minY,
+      );
     }
   }
 

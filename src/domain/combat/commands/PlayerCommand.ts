@@ -5,6 +5,7 @@ export interface PlayerCommand {
   readonly horizontal: HorizontalInput;
   readonly neutralAttackPressed: boolean;
   readonly blockHeld: boolean;
+  readonly crouchHeld: boolean;
   readonly jumpPressed: boolean;
   readonly dashPressed: HorizontalInput;
 }
@@ -15,6 +16,7 @@ export const NEUTRAL_COMMAND: PlayerCommand = Object.freeze({
   horizontal: 0,
   neutralAttackPressed: false,
   blockHeld: false,
+  crouchHeld: false,
   jumpPressed: false,
   dashPressed: 0,
 });
