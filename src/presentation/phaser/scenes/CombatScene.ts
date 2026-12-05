@@ -1,8 +1,14 @@
 import Phaser from "phaser";
-import { CombatSimulation } from "../../../domain/combat/simulation/CombatSimulation.ts";
+import { BASIC_NEUTRAL_ATTACK } from "../../../content/moves/basicNeutralAttack.ts";
+import {
+  CombatSimulation,
+  type ActiveHitboxSnapshot,
+  type AttackHitEvent,
+} from "../../../domain/combat/simulation/CombatSimulation.ts";
 import { FixedStepClock } from "../../../domain/combat/simulation/FixedStepClock.ts";
 import type { WorldBounds } from "../../../domain/combat/model/WorldBounds.ts";
 import { KeyboardCommandSource } from "../../../infrastructure/input/KeyboardCommandSource.ts";
+import { HealthBarView } from "../hud/HealthBarView.ts";
 
 const PLAYER_ONE_ID = "player-one";
 const PLAYER_TWO_ID = "player-two";
@@ -10,7 +16,10 @@ const PLAYER_HALF_WIDTH = 32;
 const PLAYER_WIDTH = PLAYER_HALF_WIDTH * 2;
 const PLAYER_HEIGHT = 112;
 const FLOOR_Y = 430;
+const MAX_HEALTH = 100;
 const STAGE_BOUNDS: WorldBounds = Object.freeze({ minX: 70, maxX: 890 });
+const PLAYER_ONE_COLOR = 0x38bdf8;
+const PLAYER_TWO_COLOR = 0xf97316;
 
 export class CombatScene extends Phaser.Scene {
   private readonly clock = new FixedStepClock();
@@ -20,6 +29,10 @@ export class CombatScene extends Phaser.Scene {
   private playerTwo!: Phaser.GameObjects.Rectangle;
   private playerOneLabel!: Phaser.GameObjects.Text;
   private playerTwoLabel!: Phaser.GameObjects.Text;
+  private playerOneHealth!: HealthBarView;
+  private playerTwoHealth!: HealthBarView;
+  private playerOneAttackVisual!: Phaser.GameObjects.Rectangle;
+  private playerTwoAttackVisual!: Phaser.GameObjects.Rectangle;
 
   constructor() {
     super("combat");
@@ -33,22 +46,37 @@ export class CombatScene extends Phaser.Scene {
 
     this.simulation = new CombatSimulation(STAGE_BOUNDS, [
       {
-        id: PLAYER_ONE_ID,
-        centerX: 300,
-        halfWidth: PLAYER_HALF_WIDTH,
-        moveSpeed: 300,
+        combatant: {
+          id: PLAYER_ONE_ID,
+          centerX: 300,
+          halfWidth: PLAYER_HALF_WIDTH,
+          hurtbox: { halfWidth: 24 },
+          moveSpeed: 300,
+          maxHealth: MAX_HEALTH,
+        },
+        neutralAttack: BASIC_NEUTRAL_ATTACK,
       },
       {
-        id: PLAYER_TWO_ID,
-        centerX: 660,
-        halfWidth: PLAYER_HALF_WIDTH,
-        moveSpeed: 300,
+        combatant: {
+          id: PLAYER_TWO_ID,
+          centerX: 660,
+          halfWidth: PLAYER_HALF_WIDTH,
+          hurtbox: { halfWidth: 24 },
+          moveSpeed: 300,
+          maxHealth: MAX_HEALTH,
+        },
+        neutralAttack: BASIC_NEUTRAL_ATTACK,
       },
     ]);
     this.commandSource = new KeyboardCommandSource(keyboard, [
       PLAYER_ONE_ID,
       PLAYER_TWO_ID,
     ]);
+    this.events.once(
+      Phaser.Scenes.Events.SHUTDOWN,
+      this.commandSource.destroy,
+      this.commandSource,
+    );
 
     this.createStage();
     this.createCombatants();
@@ -56,10 +84,14 @@ export class CombatScene extends Phaser.Scene {
   }
 
   update(_time: number, delta: number): void {
+    const hitEvents: AttackHitEvent[] = [];
     this.clock.advance(delta, () => {
-      this.simulation.step(this.commandSource.readCommands());
+      hitEvents.push(...this.simulation.step(this.commandSource.readCommands()));
     });
 
+    for (const event of hitEvents) {
+      this.showHitFeedback(event);
+    }
     this.renderSimulation();
   }
 
@@ -85,22 +117,46 @@ export class CombatScene extends Phaser.Scene {
     this.add.rectangle(STAGE_BOUNDS.minX, FLOOR_Y / 2 + 40, 4, FLOOR_Y - 80, 0x64748b);
     this.add.rectangle(STAGE_BOUNDS.maxX, FLOOR_Y / 2 + 40, 4, FLOOR_Y - 80, 0x64748b);
     this.add.rectangle(stageCenterX, FLOOR_Y, stageWidth, 6, 0xcbd5e1);
+
+    this.playerOneHealth = new HealthBarView(
+      this,
+      STAGE_BOUNDS.minX + 8,
+      92,
+      300,
+      "JUGADOR 1",
+      PLAYER_ONE_COLOR,
+    );
+    this.playerTwoHealth = new HealthBarView(
+      this,
+      STAGE_BOUNDS.maxX - 308,
+      92,
+      300,
+      "JUGADOR 2",
+      PLAYER_TWO_COLOR,
+      true,
+    );
   }
 
   private createCombatants(): void {
+    this.playerOneAttackVisual = this.add
+      .rectangle(0, 0, 1, 44, 0xfacc15, 0.55)
+      .setVisible(false);
+    this.playerTwoAttackVisual = this.add
+      .rectangle(0, 0, 1, 44, 0xfacc15, 0.55)
+      .setVisible(false);
     this.playerOne = this.add.rectangle(
       0,
       0,
       PLAYER_WIDTH,
       PLAYER_HEIGHT,
-      0x38bdf8,
+      PLAYER_ONE_COLOR,
     );
     this.playerTwo = this.add.rectangle(
       0,
       0,
       PLAYER_WIDTH,
       PLAYER_HEIGHT,
-      0xf97316,
+      PLAYER_TWO_COLOR,
     );
     this.playerOneLabel = this.add
       .text(0, 0, "P1", {
@@ -121,12 +177,84 @@ export class CombatScene extends Phaser.Scene {
   }
 
   private renderSimulation(): void {
-    const [playerOne, playerTwo] = this.simulation.snapshot().combatants;
+    const snapshot = this.simulation.snapshot();
+    const [playerOne, playerTwo] = snapshot.combatants;
     const labelY = FLOOR_Y - PLAYER_HEIGHT - 18;
 
     this.playerOne.setPosition(playerOne.centerX, FLOOR_Y - PLAYER_HEIGHT / 2);
     this.playerTwo.setPosition(playerTwo.centerX, FLOOR_Y - PLAYER_HEIGHT / 2);
+    this.playerOne.setAlpha(playerOne.isDefeated ? 0.45 : 1);
+    this.playerTwo.setAlpha(playerTwo.isDefeated ? 0.45 : 1);
     this.playerOneLabel.setPosition(playerOne.centerX, labelY);
     this.playerTwoLabel.setPosition(playerTwo.centerX, labelY);
+    this.playerOneHealth.update(
+      playerOne.currentHealth,
+      playerOne.maxHealth,
+    );
+    this.playerTwoHealth.update(
+      playerTwo.currentHealth,
+      playerTwo.maxHealth,
+    );
+
+    this.renderAttackHitboxes(snapshot.activeHitboxes);
+  }
+
+  private renderAttackHitboxes(
+    hitboxes: readonly ActiveHitboxSnapshot[],
+  ): void {
+    this.playerOneAttackVisual.setVisible(false);
+    this.playerTwoAttackVisual.setVisible(false);
+
+    for (const hitbox of hitboxes) {
+      const visual =
+        hitbox.attackerId === PLAYER_ONE_ID
+          ? this.playerOneAttackVisual
+          : this.playerTwoAttackVisual;
+      visual
+        .setSize(hitbox.bounds.maxX - hitbox.bounds.minX, 44)
+        .setPosition(
+          (hitbox.bounds.minX + hitbox.bounds.maxX) / 2,
+          FLOOR_Y - PLAYER_HEIGHT / 2,
+        )
+        .setVisible(true);
+    }
+  }
+
+  private showHitFeedback(event: AttackHitEvent): void {
+    const targetIsPlayerOne = event.targetId === PLAYER_ONE_ID;
+    const attacker = targetIsPlayerOne ? this.playerTwo : this.playerOne;
+    const target = targetIsPlayerOne ? this.playerOne : this.playerTwo;
+    const targetColor = targetIsPlayerOne
+      ? PLAYER_ONE_COLOR
+      : PLAYER_TWO_COLOR;
+    const damageLabel = this.add
+      .text(target.x, target.y - PLAYER_HEIGHT / 2 - 16, `-${event.damage}`, {
+        color: "#fef08a",
+        fontFamily: "Arial, sans-serif",
+        fontSize: "20px",
+        fontStyle: "bold",
+      })
+      .setOrigin(0.5);
+    const hitLabel = this.add
+      .text((attacker.x + target.x) / 2, FLOOR_Y - PLAYER_HEIGHT - 16, "¡IMPACTO!", {
+        color: "#facc15",
+        fontFamily: "Arial, sans-serif",
+        fontSize: "16px",
+        fontStyle: "bold",
+      })
+      .setOrigin(0.5);
+
+    target.setFillStyle(0xffffff);
+    this.time.delayedCall(100, () => target.setFillStyle(targetColor));
+    this.tweens.add({
+      targets: [damageLabel, hitLabel],
+      alpha: 0,
+      y: "-=24",
+      duration: 450,
+      onComplete: () => {
+        damageLabel.destroy();
+        hitLabel.destroy();
+      },
+    });
   }
 }
