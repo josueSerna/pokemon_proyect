@@ -58,7 +58,16 @@ export class CombatScene extends Phaser.Scene {
           centerX: 300,
           halfWidth: PLAYER_HALF_WIDTH,
           hurtbox: { halfWidth: 24 },
-          moveSpeed: 300,
+          movement: {
+            maxSpeed: 300,
+            acceleration: 1800,
+            deceleration: 2400,
+          },
+          jump: {
+            jumpImpulse: 720,
+            gravity: 1800,
+            maxFallSpeed: 900,
+          },
           maxHealth: MAX_HEALTH,
           shield: {
             maxResistance: 60,
@@ -66,7 +75,7 @@ export class CombatScene extends Phaser.Scene {
             recoveryPerTick: 1,
             breakStunTicks: 45,
           },
-          capabilities: { canBeAerialLaunched: true },
+          capabilities: { canBeAerialLaunched: true, canJump: true },
         },
         neutralAttack: BASIC_NEUTRAL_ATTACK,
       },
@@ -76,7 +85,16 @@ export class CombatScene extends Phaser.Scene {
           centerX: 660,
           halfWidth: PLAYER_HALF_WIDTH,
           hurtbox: { halfWidth: 24 },
-          moveSpeed: 300,
+          movement: {
+            maxSpeed: 300,
+            acceleration: 1800,
+            deceleration: 2400,
+          },
+          jump: {
+            jumpImpulse: 720,
+            gravity: 1800,
+            maxFallSpeed: 900,
+          },
           maxHealth: MAX_HEALTH,
           shield: {
             maxResistance: 60,
@@ -84,7 +102,7 @@ export class CombatScene extends Phaser.Scene {
             recoveryPerTick: 1,
             breakStunTicks: 45,
           },
-          capabilities: { canBeAerialLaunched: true },
+          capabilities: { canBeAerialLaunched: true, canJump: true },
         },
         neutralAttack: BASIC_NEUTRAL_ATTACK,
       },
@@ -229,14 +247,25 @@ export class CombatScene extends Phaser.Scene {
   private renderSimulation(): void {
     const snapshot = this.simulation.snapshot();
     const [playerOne, playerTwo] = snapshot.combatants;
-    const labelY = FLOOR_Y - PLAYER_HEIGHT - 18;
 
-    this.playerOne.setPosition(playerOne.centerX, FLOOR_Y - PLAYER_HEIGHT / 2);
-    this.playerTwo.setPosition(playerTwo.centerX, FLOOR_Y - PLAYER_HEIGHT / 2);
+    this.playerOne.setPosition(
+      playerOne.centerX,
+      FLOOR_Y - PLAYER_HEIGHT / 2 - playerOne.verticalPosition,
+    );
+    this.playerTwo.setPosition(
+      playerTwo.centerX,
+      FLOOR_Y - PLAYER_HEIGHT / 2 - playerTwo.verticalPosition,
+    );
     this.playerOne.setAlpha(playerOne.isDefeated ? 0.45 : 1);
     this.playerTwo.setAlpha(playerTwo.isDefeated ? 0.45 : 1);
-    this.playerOneLabel.setPosition(playerOne.centerX, labelY);
-    this.playerTwoLabel.setPosition(playerTwo.centerX, labelY);
+    this.playerOneLabel.setPosition(
+      playerOne.centerX,
+      FLOOR_Y - PLAYER_HEIGHT - 18 - playerOne.verticalPosition,
+    );
+    this.playerTwoLabel.setPosition(
+      playerTwo.centerX,
+      FLOOR_Y - PLAYER_HEIGHT - 18 - playerTwo.verticalPosition,
+    );
     this.playerOneHealth.update(
       playerOne.currentHealth,
       playerOne.maxHealth,
@@ -269,7 +298,9 @@ export class CombatScene extends Phaser.Scene {
       .setPosition(
         combatant.centerX +
           combatant.facing * (combatant.halfWidth + 8),
-        FLOOR_Y - PLAYER_HEIGHT / 2,
+        FLOOR_Y -
+          PLAYER_HEIGHT / 2 -
+          combatant.verticalPosition,
       )
       .setVisible(combatant.isGuarding);
   }
@@ -281,6 +312,10 @@ export class CombatScene extends Phaser.Scene {
     this.playerTwoAttackVisual.setVisible(false);
 
     for (const hitbox of hitboxes) {
+      const attacker =
+        hitbox.attackerId === PLAYER_ONE_ID
+          ? this.playerOne
+          : this.playerTwo;
       const visual =
         hitbox.attackerId === PLAYER_ONE_ID
           ? this.playerOneAttackVisual
@@ -289,7 +324,7 @@ export class CombatScene extends Phaser.Scene {
         .setSize(hitbox.bounds.maxX - hitbox.bounds.minX, 44)
         .setPosition(
           (hitbox.bounds.minX + hitbox.bounds.maxX) / 2,
-          FLOOR_Y - PLAYER_HEIGHT / 2,
+          attacker.y,
         )
         .setVisible(true);
     }

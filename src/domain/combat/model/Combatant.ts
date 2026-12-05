@@ -1,6 +1,13 @@
 import type { HorizontalInput } from "../commands/PlayerCommand.ts";
 import type { ImpactReactionType } from "../actions/ImpactReaction.ts";
 import { Health } from "./Health.ts";
+import {
+  validateJumpConfig,
+  validateMovementConfig,
+  type JumpConfig,
+  type LocomotionState,
+  type MovementConfig,
+} from "./Locomotion.ts";
 import { Shield, type ShieldConfig, type ShieldSnapshot } from "./Shield.ts";
 import { validateHurtbox, type HurtboxConfig } from "./Hurtbox.ts";
 
@@ -9,6 +16,7 @@ export type CombatantReactionType = ImpactReactionType | "shield-break";
 
 export interface CombatantCapabilities {
   readonly canBeAerialLaunched: boolean;
+  readonly canJump: boolean;
 }
 
 export interface CombatantConfig {
@@ -16,7 +24,8 @@ export interface CombatantConfig {
   readonly centerX: number;
   readonly halfWidth: number;
   readonly hurtbox: HurtboxConfig;
-  readonly moveSpeed: number;
+  readonly movement: MovementConfig;
+  readonly jump: JumpConfig;
   readonly maxHealth: number;
   readonly shield: ShieldConfig;
   readonly capabilities: CombatantCapabilities;
@@ -27,7 +36,11 @@ export interface CombatantSnapshot {
   readonly centerX: number;
   readonly halfWidth: number;
   readonly hurtbox: HurtboxConfig;
-  readonly moveSpeed: number;
+  readonly horizontalVelocity: number;
+  readonly verticalPosition: number;
+  readonly verticalVelocity: number;
+  readonly isGrounded: boolean;
+  readonly locomotionState: LocomotionState;
   readonly maxHealth: number;
   readonly currentHealth: number;
   readonly shield: ShieldSnapshot;
@@ -44,12 +57,16 @@ export class Combatant {
   readonly id: string;
   readonly halfWidth: number;
   readonly hurtbox: HurtboxConfig;
-  readonly moveSpeed: number;
   readonly maxHealth: number;
   private readonly health: Health;
   private readonly shield: Shield;
+  private readonly movement: MovementConfig;
+  private readonly jump: JumpConfig;
   readonly capabilities: CombatantCapabilities;
   private currentCenterX: number;
+  private currentHorizontalVelocity = 0;
+  private currentVerticalPosition = 0;
+  private currentVerticalVelocity = 0;
   private currentFacing: FacingDirection = 1;
   private currentBlockHeld = false;
   private currentReactionType: CombatantReactionType | null = null;
@@ -68,9 +85,8 @@ export class Combatant {
       throw new RangeError("A combatant half-width must be finite and positive.");
     }
     validateHurtbox(config.hurtbox);
-    if (!Number.isFinite(config.moveSpeed) || config.moveSpeed < 0) {
-      throw new RangeError("A combatant move speed must be finite and non-negative.");
-    }
+    validateMovementConfig(config.movement);
+    validateJumpConfig(config.jump);
     if (config.centerX < minCenterX || config.centerX > maxCenterX) {
       throw new RangeError("A combatant must start within the world bounds.");
     }
@@ -78,21 +94,52 @@ export class Combatant {
     this.id = config.id;
     this.halfWidth = config.halfWidth;
     this.hurtbox = Object.freeze({ halfWidth: config.hurtbox.halfWidth });
-    this.moveSpeed = config.moveSpeed;
+    this.movement = Object.freeze({ ...config.movement });
+    this.jump = Object.freeze({ ...config.jump });
     this.currentCenterX = config.centerX;
     this.health = new Health(config.maxHealth);
     this.maxHealth = this.health.maximum;
     this.shield = new Shield(config.shield);
-    if (typeof config.capabilities.canBeAerialLaunched !== "boolean") {
-      throw new TypeError("Aerial launch capability must be a boolean.");
+    if (
+      typeof config.capabilities.canBeAerialLaunched !== "boolean" ||
+      typeof config.capabilities.canJump !== "boolean"
+    ) {
+      throw new TypeError("Combatant capabilities must be booleans.");
     }
     this.capabilities = Object.freeze({
       canBeAerialLaunched: config.capabilities.canBeAerialLaunched,
+      canJump: config.capabilities.canJump,
     });
   }
 
   get centerX(): number {
     return this.currentCenterX;
+  }
+
+  get horizontalVelocity(): number {
+    return this.currentHorizontalVelocity;
+  }
+
+  get verticalPosition(): number {
+    return this.currentVerticalPosition;
+  }
+
+  get verticalVelocity(): number {
+    return this.currentVerticalVelocity;
+  }
+
+  get isGrounded(): boolean {
+    return (
+      this.currentVerticalPosition === 0 && this.currentVerticalVelocity <= 0
+    );
+  }
+
+  get locomotionState(): LocomotionState {
+    if (!this.isGrounded) {
+      return "jumping";
+    }
+
+    return this.currentHorizontalVelocity === 0 ? "idle" : "walking";
   }
 
   get currentHealth(): number {
@@ -156,17 +203,80 @@ export class Combatant {
     this.currentBlockHeld = blockHeld;
   }
 
-  move(
+  advanceHorizontalMovement(
     horizontal: HorizontalInput,
     deltaSeconds: number,
     minCenterX: number,
     maxCenterX: number,
   ): void {
+    const movingAgainstVelocity =
+      horizontal !== 0 &&
+      this.currentHorizontalVelocity !== 0 &&
+      Math.sign(this.currentHorizontalVelocity) !== horizontal;
+    const targetVelocity =
+      horizontal === 0 || movingAgainstVelocity
+        ? 0
+        : horizontal * this.movement.maxSpeed;
+    const rate =
+      targetVelocity === 0
+        ? this.movement.deceleration
+        : this.movement.acceleration;
+    this.currentHorizontalVelocity = moveTowards(
+      this.currentHorizontalVelocity,
+      targetVelocity,
+      rate * deltaSeconds,
+    );
+
     this.moveBy(
-      horizontal * this.moveSpeed * deltaSeconds,
+      this.currentHorizontalVelocity * deltaSeconds,
       minCenterX,
       maxCenterX,
     );
+    if (
+      (this.currentCenterX === minCenterX &&
+        this.currentHorizontalVelocity < 0) ||
+      (this.currentCenterX === maxCenterX &&
+        this.currentHorizontalVelocity > 0)
+    ) {
+      this.currentHorizontalVelocity = 0;
+    }
+  }
+
+  tryJump(jumpPressed: boolean): boolean {
+    if (
+      !jumpPressed ||
+      !this.capabilities.canJump ||
+      !this.isGrounded ||
+      this.isInHitstun ||
+      this.isDefeated
+    ) {
+      return false;
+    }
+
+    this.currentVerticalVelocity = this.jump.jumpImpulse;
+    return true;
+  }
+
+  advanceVerticalMovement(deltaSeconds: number): void {
+    if (this.isGrounded) {
+      this.currentVerticalVelocity = 0;
+      return;
+    }
+
+    this.currentVerticalVelocity = Math.max(
+      -this.jump.maxFallSpeed,
+      this.currentVerticalVelocity - this.jump.gravity * deltaSeconds,
+    );
+    const nextPosition =
+      this.currentVerticalPosition +
+      this.currentVerticalVelocity * deltaSeconds;
+    if (nextPosition <= 0) {
+      this.currentVerticalPosition = 0;
+      this.currentVerticalVelocity = 0;
+      return;
+    }
+
+    this.currentVerticalPosition = nextPosition;
   }
 
   moveBy(distance: number, minCenterX: number, maxCenterX: number): void {
@@ -194,6 +304,10 @@ export class Combatant {
     this.currentReactionType = reactionType;
     this.knockbackDirection = direction;
     this.knockbackSpeed = speed;
+    this.currentHorizontalVelocity = 0;
+    if (reactionType === "aerial-launch" && this.canBeAerialLaunched) {
+      this.currentVerticalVelocity = this.jump.jumpImpulse;
+    }
     this.currentHitstunTicks = durationTicks;
   }
 
@@ -204,6 +318,7 @@ export class Combatant {
 
     this.currentReactionType = "shield-break";
     this.knockbackSpeed = 0;
+    this.currentHorizontalVelocity = 0;
     this.currentHitstunTicks = durationTicks;
   }
 
@@ -248,7 +363,11 @@ export class Combatant {
       centerX: this.currentCenterX,
       halfWidth: this.halfWidth,
       hurtbox: this.hurtbox,
-      moveSpeed: this.moveSpeed,
+      horizontalVelocity: this.currentHorizontalVelocity,
+      verticalPosition: this.currentVerticalPosition,
+      verticalVelocity: this.currentVerticalVelocity,
+      isGrounded: this.isGrounded,
+      locomotionState: this.locomotionState,
       maxHealth: this.maxHealth,
       currentHealth: this.currentHealth,
       shield: this.shield.snapshot(),
@@ -261,6 +380,14 @@ export class Combatant {
       isDefeated: this.isDefeated,
     };
   }
+}
+
+function moveTowards(current: number, target: number, maxDelta: number): number {
+  if (Math.abs(target - current) <= maxDelta) {
+    return target;
+  }
+
+  return current + Math.sign(target - current) * maxDelta;
 }
 
 function clamp(value: number, min: number, max: number): number {

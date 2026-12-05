@@ -9,11 +9,15 @@ export class KeyboardCommandSource {
   private readonly playerOneRight: Phaser.Input.Keyboard.Key;
   private readonly playerTwoLeft: Phaser.Input.Keyboard.Key;
   private readonly playerTwoRight: Phaser.Input.Keyboard.Key;
+  private readonly playerOneJump: Phaser.Input.Keyboard.Key;
+  private readonly playerTwoJump: Phaser.Input.Keyboard.Key;
   private readonly keyboard: Phaser.Input.Keyboard.KeyboardPlugin;
   private readonly playerIds: readonly [CombatantId, CombatantId];
   private readonly heldBlockCodes = new Set<string>();
   private playerOneAttackPending = false;
   private playerTwoAttackPending = false;
+  private playerOneJumpPending = false;
+  private playerTwoJumpPending = false;
 
   constructor(
     keyboard: Phaser.Input.Keyboard.KeyboardPlugin,
@@ -25,6 +29,18 @@ export class KeyboardCommandSource {
     this.playerOneRight = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.D);
     this.playerTwoLeft = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.LEFT);
     this.playerTwoRight = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.RIGHT);
+    this.playerOneJump = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+    this.playerTwoJump = keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.UP);
+    this.playerOneJump.on(
+      Phaser.Input.Keyboard.Events.DOWN,
+      this.onPlayerOneJumpDown,
+      this,
+    );
+    this.playerTwoJump.on(
+      Phaser.Input.Keyboard.Events.DOWN,
+      this.onPlayerTwoJumpDown,
+      this,
+    );
     keyboard.on(
       Phaser.Input.Keyboard.Events.ANY_KEY_DOWN,
       this.onAnyKeyDown,
@@ -43,7 +59,7 @@ export class KeyboardCommandSource {
     this.playerOneAttackPending = false;
     this.playerTwoAttackPending = false;
 
-    return new Map([
+    const commands: PlayerCommands = new Map([
       [
         this.playerIds[0],
         {
@@ -53,6 +69,7 @@ export class KeyboardCommandSource {
           ),
           neutralAttackPressed: playerOneAttackPressed,
           blockHeld: this.heldBlockCodes.has("KeyK"),
+          jumpPressed: this.playerOneJumpPending,
         },
       ],
       [
@@ -64,12 +81,26 @@ export class KeyboardCommandSource {
           ),
           neutralAttackPressed: playerTwoAttackPressed,
           blockHeld: this.heldBlockCodes.has("Numpad2"),
+          jumpPressed: this.playerTwoJumpPending,
         },
       ],
     ]);
+    this.playerOneJumpPending = false;
+    this.playerTwoJumpPending = false;
+    return commands;
   }
 
   destroy(): void {
+    this.playerOneJump.off(
+      Phaser.Input.Keyboard.Events.DOWN,
+      this.onPlayerOneJumpDown,
+      this,
+    );
+    this.playerTwoJump.off(
+      Phaser.Input.Keyboard.Events.DOWN,
+      this.onPlayerTwoJumpDown,
+      this,
+    );
     this.keyboard.off(
       Phaser.Input.Keyboard.Events.ANY_KEY_DOWN,
       this.onAnyKeyDown,
@@ -101,6 +132,14 @@ export class KeyboardCommandSource {
 
   private onAnyKeyUp(event: KeyboardEvent): void {
     this.heldBlockCodes.delete(event.code);
+  }
+
+  private onPlayerOneJumpDown(): void {
+    this.playerOneJumpPending = true;
+  }
+
+  private onPlayerTwoJumpDown(): void {
+    this.playerTwoJumpPending = true;
   }
 
   private horizontalInput(leftDown: boolean, rightDown: boolean): -1 | 0 | 1 {

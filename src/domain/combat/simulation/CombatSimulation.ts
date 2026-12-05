@@ -246,6 +246,7 @@ export class CombatSimulation {
 
       const minCenterX = this.bounds.minX + combatant.halfWidth;
       const maxCenterX = this.bounds.maxX - combatant.halfWidth;
+      const command = commands.get(combatant.id) ?? NEUTRAL_COMMAND;
 
       if (
         combatant.advanceHitReaction(
@@ -254,19 +255,28 @@ export class CombatSimulation {
           maxCenterX,
         )
       ) {
+        combatant.advanceVerticalMovement(SIMULATION_TICK_DURATION_SECONDS);
         continue;
       }
       if (this.activeAttacks.has(combatant.id)) {
+        combatant.advanceHorizontalMovement(
+          0,
+          SIMULATION_TICK_DURATION_SECONDS,
+          minCenterX,
+          maxCenterX,
+        );
+        combatant.advanceVerticalMovement(SIMULATION_TICK_DURATION_SECONDS);
         continue;
       }
 
-      const command = commands.get(combatant.id) ?? NEUTRAL_COMMAND;
-      combatant.move(
+      combatant.advanceHorizontalMovement(
         command.horizontal,
         SIMULATION_TICK_DURATION_SECONDS,
         minCenterX,
         maxCenterX,
       );
+      combatant.tryJump(command.jumpPressed);
+      combatant.advanceVerticalMovement(SIMULATION_TICK_DURATION_SECONDS);
     }
   }
 
@@ -447,7 +457,8 @@ export class CombatSimulation {
           command.horizontal !== 0 &&
           command.horizontal !== 1) ||
         typeof command.neutralAttackPressed !== "boolean" ||
-        typeof command.blockHeld !== "boolean"
+        typeof command.blockHeld !== "boolean" ||
+        typeof command.jumpPressed !== "boolean"
       ) {
         throw new TypeError(`Invalid command for combatant: ${combatantId}`);
       }
