@@ -47,16 +47,28 @@ test("combatants move laterally according to abstract commands", () => {
 });
 
 test("the fixed-step clock advances the simulation independently of frame rate", () => {
-  const simulation = createSimulation();
-  const clock = new FixedStepClock();
+  const simulateFrames = (frameCount: number) => {
+    const simulation = createSimulation();
+    const clock = new FixedStepClock();
+    const frameDelta = 100 / frameCount;
 
-  const steps = clock.advance(50, () => {
-    simulation.step(commands(1, 0));
-  });
+    for (let frame = 0; frame < frameCount; frame += 1) {
+      clock.advance(frameDelta, () => simulation.step(commands(-1, 0)));
+    }
 
-  assert.equal(steps, 3);
-  assert.deepEqual(centerPositions(simulation.snapshot()), [33, 70]);
-  assert.equal(clock.interpolationAlpha, 0);
+    return {
+      tickNumber: clock.tickNumber,
+      positions: centerPositions(simulation.snapshot()),
+    };
+  };
+
+  const at20Hz = simulateFrames(2);
+  const at60Hz = simulateFrames(6);
+  const at120Hz = simulateFrames(12);
+
+  assert.deepEqual(at20Hz, { tickNumber: 6, positions: [24, 70] });
+  assert.deepEqual(at60Hz, at20Hz);
+  assert.deepEqual(at120Hz, at20Hz);
 });
 
 test("combatants stay within horizontal stage limits", () => {
