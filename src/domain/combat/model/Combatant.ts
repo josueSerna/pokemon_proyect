@@ -3,7 +3,9 @@ import type { ImpactReactionType } from "../actions/ImpactReaction.ts";
 import { Health } from "./Health.ts";
 import {
   validateJumpConfig,
+  validateDashConfig,
   validateMovementConfig,
+  type DashConfig,
   type JumpConfig,
   type LocomotionState,
   type MovementConfig,
@@ -26,6 +28,7 @@ export interface CombatantConfig {
   readonly hurtbox: HurtboxConfig;
   readonly movement: MovementConfig;
   readonly jump: JumpConfig;
+  readonly dash: DashConfig;
   readonly maxHealth: number;
   readonly shield: ShieldConfig;
   readonly capabilities: CombatantCapabilities;
@@ -39,6 +42,10 @@ export interface CombatantSnapshot {
   readonly horizontalVelocity: number;
   readonly verticalPosition: number;
   readonly verticalVelocity: number;
+  readonly dashTicksRemaining: number;
+  readonly dashRecoveryTicksRemaining: number;
+  readonly dashDirection: FacingDirection | null;
+  readonly isDashing: boolean;
   readonly isGrounded: boolean;
   readonly locomotionState: LocomotionState;
   readonly maxHealth: number;
@@ -62,11 +69,15 @@ export class Combatant {
   private readonly shield: Shield;
   private readonly movement: MovementConfig;
   private readonly jump: JumpConfig;
+  private readonly dash: DashConfig;
   readonly capabilities: CombatantCapabilities;
   private currentCenterX: number;
   private currentHorizontalVelocity = 0;
   private currentVerticalPosition = 0;
   private currentVerticalVelocity = 0;
+  private currentDashTicksRemaining = 0;
+  private currentDashRecoveryTicksRemaining = 0;
+  private currentDashDirection: FacingDirection | null = null;
   private currentFacing: FacingDirection = 1;
   private currentBlockHeld = false;
   private currentReactionType: CombatantReactionType | null = null;
@@ -87,6 +98,7 @@ export class Combatant {
     validateHurtbox(config.hurtbox);
     validateMovementConfig(config.movement);
     validateJumpConfig(config.jump);
+    validateDashConfig(config.dash);
     if (config.centerX < minCenterX || config.centerX > maxCenterX) {
       throw new RangeError("A combatant must start within the world bounds.");
     }
@@ -96,6 +108,7 @@ export class Combatant {
     this.hurtbox = Object.freeze({ halfWidth: config.hurtbox.halfWidth });
     this.movement = Object.freeze({ ...config.movement });
     this.jump = Object.freeze({ ...config.jump });
+    this.dash = Object.freeze({ ...config.dash });
     this.currentCenterX = config.centerX;
     this.health = new Health(config.maxHealth);
     this.maxHealth = this.health.maximum;
@@ -128,6 +141,22 @@ export class Combatant {
     return this.currentVerticalVelocity;
   }
 
+  get dashTicksRemaining(): number {
+    return this.currentDashTicksRemaining;
+  }
+
+  get dashRecoveryTicksRemaining(): number {
+    return this.currentDashRecoveryTicksRemaining;
+  }
+
+  get dashDirection(): FacingDirection | null {
+    return this.currentDashDirection;
+  }
+
+  get isDashing(): boolean {
+    return this.currentDashTicksRemaining > 0;
+  }
+
   get isGrounded(): boolean {
     return (
       this.currentVerticalPosition === 0 && this.currentVerticalVelocity <= 0
@@ -135,6 +164,9 @@ export class Combatant {
   }
 
   get locomotionState(): LocomotionState {
+    if (this.isDashing) {
+      return "dashing";
+    }
     if (!this.isGrounded) {
       return "jumping";
     }
@@ -201,6 +233,53 @@ export class Combatant {
 
   setBlockHeld(blockHeld: boolean): void {
     this.currentBlockHeld = blockHeld;
+  }
+
+  tryStartDash(direction: FacingDirection): boolean {
+    if (
+      this.isDashing ||
+      this.currentDashRecoveryTicksRemaining > 0 ||
+      !this.isGrounded ||
+      this.isInHitstun ||
+      this.currentBlockHeld ||
+      this.isDefeated
+    ) {
+      return false;
+    }
+
+    this.currentDashDirection = direction;
+    this.currentDashTicksRemaining = this.dash.durationTicks;
+    this.currentHorizontalVelocity = direction * this.dash.speed;
+    return true;
+  }
+
+  advanceDash(
+    deltaSeconds: number,
+    minCenterX: number,
+    maxCenterX: number,
+  ): boolean {
+    if (!this.isDashing || this.currentDashDirection === null) {
+      return false;
+    }
+
+    this.moveBy(
+      this.currentDashDirection * this.dash.speed * deltaSeconds,
+      minCenterX,
+      maxCenterX,
+    );
+    this.currentDashTicksRemaining -= 1;
+    if (this.currentDashTicksRemaining === 0) {
+      this.currentDashDirection = null;
+      this.currentHorizontalVelocity = 0;
+      this.currentDashRecoveryTicksRemaining = this.dash.recoveryTicks;
+    }
+    return true;
+  }
+
+  advanceDashRecovery(): void {
+    if (!this.isDashing && this.currentDashRecoveryTicksRemaining > 0) {
+      this.currentDashRecoveryTicksRemaining -= 1;
+    }
   }
 
   advanceHorizontalMovement(
@@ -301,6 +380,7 @@ export class Combatant {
       return;
     }
 
+    this.interruptDash();
     this.currentReactionType = reactionType;
     this.knockbackDirection = direction;
     this.knockbackSpeed = speed;
@@ -316,6 +396,7 @@ export class Combatant {
       return;
     }
 
+    this.interruptDash();
     this.currentReactionType = "shield-break";
     this.knockbackSpeed = 0;
     this.currentHorizontalVelocity = 0;
@@ -366,6 +447,10 @@ export class Combatant {
       horizontalVelocity: this.currentHorizontalVelocity,
       verticalPosition: this.currentVerticalPosition,
       verticalVelocity: this.currentVerticalVelocity,
+      dashTicksRemaining: this.currentDashTicksRemaining,
+      dashRecoveryTicksRemaining: this.currentDashRecoveryTicksRemaining,
+      dashDirection: this.currentDashDirection,
+      isDashing: this.isDashing,
       isGrounded: this.isGrounded,
       locomotionState: this.locomotionState,
       maxHealth: this.maxHealth,
@@ -379,6 +464,12 @@ export class Combatant {
       hitstunTicksRemaining: this.currentHitstunTicks,
       isDefeated: this.isDefeated,
     };
+  }
+
+  private interruptDash(): void {
+    this.currentDashTicksRemaining = 0;
+    this.currentDashDirection = null;
+    this.currentHorizontalVelocity = 0;
   }
 }
 

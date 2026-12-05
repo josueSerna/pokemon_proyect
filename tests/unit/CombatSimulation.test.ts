@@ -14,6 +14,7 @@ import type {
   PlayerCommand,
 } from "../../src/domain/combat/commands/PlayerCommand.ts";
 import type {
+  DashConfig,
   JumpConfig,
   MovementConfig,
 } from "../../src/domain/combat/model/Locomotion.ts";
@@ -29,6 +30,11 @@ const DEFAULT_TEST_JUMP: JumpConfig = {
   jumpImpulse: 300,
   gravity: 600,
   maxFallSpeed: 200,
+};
+const DEFAULT_TEST_DASH: DashConfig = {
+  speed: 120,
+  durationTicks: 3,
+  recoveryTicks: 2,
 };
 const DEFAULT_TEST_SHIELD: ShieldConfig = {
   maxResistance: 60,
@@ -53,6 +59,8 @@ function createSimulation(
     readonly secondMovement?: MovementConfig;
     readonly firstJump?: JumpConfig;
     readonly secondJump?: JumpConfig;
+    readonly firstDash?: DashConfig;
+    readonly secondDash?: DashConfig;
   } = {},
 ): CombatSimulation {
   return new CombatSimulation(bounds, [
@@ -60,6 +68,7 @@ function createSimulation(
       canJump: options.firstCanJump,
       movement: options.firstMovement,
       jump: options.firstJump,
+      dash: options.firstDash,
     }),
     participant(
       "player-two",
@@ -73,6 +82,7 @@ function createSimulation(
         canJump: options.secondCanJump,
         movement: options.secondMovement,
         jump: options.secondJump,
+        dash: options.secondDash,
       },
     ),
   ]);
@@ -90,6 +100,7 @@ function participant(
     readonly canJump?: boolean;
     readonly movement?: MovementConfig;
     readonly jump?: JumpConfig;
+    readonly dash?: DashConfig;
   } = {},
 ): CombatSimulationParticipant {
   return {
@@ -106,6 +117,7 @@ function participant(
           deceleration: moveSpeed * 60,
         },
       jump: options.jump ?? DEFAULT_TEST_JUMP,
+      dash: options.dash ?? DEFAULT_TEST_DASH,
       maxHealth,
       shield: options.shield ?? DEFAULT_TEST_SHIELD,
       capabilities: {
@@ -142,6 +154,8 @@ function commands(
   secondBlock = false,
   firstJump = false,
   secondJump = false,
+  firstDash: -1 | 0 | 1 = 0,
+  secondDash: -1 | 0 | 1 = 0,
 ): ReadonlyMap<CombatantId, PlayerCommand> {
   return new Map([
     [
@@ -151,6 +165,7 @@ function commands(
         neutralAttackPressed: firstAttack,
         blockHeld: firstBlock,
         jumpPressed: firstJump,
+        dashPressed: firstDash,
       },
     ],
     [
@@ -160,6 +175,7 @@ function commands(
         neutralAttackPressed: secondAttack,
         blockHeld: secondBlock,
         jumpPressed: secondJump,
+        dashPressed: secondDash,
       },
     ],
   ]);
@@ -307,6 +323,197 @@ test("a combatant without jump capability ignores jump commands", () => {
   assert.equal(combatant.verticalPosition, 0);
   assert.equal(combatant.verticalVelocity, 0);
   assert.equal(combatant.locomotionState, "idle");
+});
+
+test("forward dash moves toward the nearest opponent for either player", () => {
+  const firstPlayerSimulation = createSimulation(20, 80);
+  firstPlayerSimulation.step(
+    commands(0, 0, false, false, false, false, false, false, 1),
+  );
+  assert.equal(firstPlayerSimulation.snapshot().combatants[0].centerX, 22);
+  assert.equal(firstPlayerSimulation.snapshot().combatants[0].dashDirection, 1);
+
+  const secondPlayerSimulation = createSimulation(20, 80);
+  secondPlayerSimulation.step(
+    commands(0, 0, false, false, false, false, false, false, 0, -1),
+  );
+  assert.equal(secondPlayerSimulation.snapshot().combatants[1].centerX, 78);
+  assert.equal(
+    secondPlayerSimulation.snapshot().combatants[1].dashDirection,
+    -1,
+  );
+});
+
+test("back dash moves away from the nearest opponent", () => {
+  const simulation = createSimulation(20, 80);
+
+  simulation.step(
+    commands(0, 0, false, false, false, false, false, false, -1),
+  );
+
+  const firstPlayer = simulation.snapshot().combatants[0];
+  assert.equal(firstPlayer.centerX, 18);
+  assert.equal(firstPlayer.dashDirection, -1);
+});
+
+test("dash speed and duration are configured independently per combatant", () => {
+  const simulation = createSimulation(
+    20,
+    80,
+    60,
+    BASIC_NEUTRAL_ATTACK,
+    BASIC_NEUTRAL_ATTACK,
+    100,
+    {
+      firstDash: { speed: 300, durationTicks: 4, recoveryTicks: 0 },
+      secondDash: { speed: 90, durationTicks: 2, recoveryTicks: 0 },
+    },
+  );
+
+  simulation.step(
+    commands(0, 0, false, false, false, false, false, false, 1, -1),
+  );
+  for (let tick = 1; tick < 4; tick += 1) {
+    simulation.step();
+  }
+
+  const [first, second] = simulation.snapshot().combatants;
+  assert.equal(first.centerX, 40);
+  assert.equal(first.isDashing, false);
+  assert.equal(second.centerX, 77);
+  assert.equal(second.isDashing, false);
+});
+
+test("dash ends after its configured ticks and recovery blocks a new dash", () => {
+  const simulation = createSimulation(
+    20,
+    80,
+    60,
+    BASIC_NEUTRAL_ATTACK,
+    BASIC_NEUTRAL_ATTACK,
+    100,
+    { firstDash: { speed: 120, durationTicks: 2, recoveryTicks: 2 } },
+  );
+  const dashRight = commands(0, 0, false, false, false, false, false, false, 1);
+
+  simulation.step(dashRight);
+  assert.equal(simulation.snapshot().combatants[0].centerX, 22);
+  assert.equal(simulation.snapshot().combatants[0].dashTicksRemaining, 1);
+
+  simulation.step();
+  assert.equal(simulation.snapshot().combatants[0].centerX, 24);
+  assert.equal(simulation.snapshot().combatants[0].isDashing, false);
+  assert.equal(
+    simulation.snapshot().combatants[0].dashRecoveryTicksRemaining,
+    2,
+  );
+
+  simulation.step(dashRight);
+  assert.equal(simulation.snapshot().combatants[0].isDashing, false);
+  assert.equal(
+    simulation.snapshot().combatants[0].dashRecoveryTicksRemaining,
+    1,
+  );
+  simulation.step(dashRight);
+  assert.equal(simulation.snapshot().combatants[0].isDashing, false);
+  assert.equal(
+    simulation.snapshot().combatants[0].dashRecoveryTicksRemaining,
+    0,
+  );
+
+  simulation.step(dashRight);
+  assert.equal(simulation.snapshot().combatants[0].centerX, 26);
+  assert.equal(simulation.snapshot().combatants[0].isDashing, true);
+});
+
+test("dash cannot start during an attack or begin an attack while dashing", () => {
+  const attackDefinition = attack({
+    startupTicks: 5,
+    activeTicks: 1,
+    recoveryTicks: 1,
+  });
+  const simulation = createSimulation(
+    20,
+    80,
+    60,
+    attackDefinition,
+    attackDefinition,
+  );
+
+  simulation.step(
+    commands(0, 0, true, false, false, false, false, false, 1),
+  );
+  assert.equal(simulation.snapshot().combatants[0].isDashing, false);
+
+  const duringDash = createSimulation(20, 80);
+  const dashRight = commands(0, 0, false, false, false, false, false, false, 1);
+  duringDash.step(dashRight);
+  duringDash.step(commands(0, 0, true));
+
+  assert.equal(duringDash.snapshot().combatants[0].isDashing, true);
+  assert.equal(duringDash.snapshot().combatants[1].currentHealth, 100);
+});
+
+test("dash cannot start while blocking, reacting to a hit, or airborne", () => {
+  const blockingSimulation = createSimulation(20, 80);
+  blockingSimulation.step(
+    commands(0, 0, false, false, true, false, false, false, 1),
+  );
+  assert.equal(blockingSimulation.snapshot().combatants[0].isDashing, false);
+
+  const reactionAttack = attack({
+    startupTicks: 0,
+    activeTicks: 2,
+    recoveryTicks: 1,
+    reaction: reaction({ hitstunTicks: 4, knockbackSpeed: 60 }),
+  });
+  const reactionSimulation = createSimulation(
+    30,
+    70,
+    60,
+    reactionAttack,
+    reactionAttack,
+  );
+  reactionSimulation.step(commands(0, 0, true));
+  assert.ok(reactionSimulation.snapshot().combatants[1].hitstunTicksRemaining > 0);
+  reactionSimulation.step(
+    commands(0, 0, false, false, false, false, false, false, 0, -1),
+  );
+  assert.equal(reactionSimulation.snapshot().combatants[1].isDashing, false);
+
+  const jumpingSimulation = createSimulation(20, 80);
+  jumpingSimulation.step(commands(0, 0, false, false, false, false, true));
+  jumpingSimulation.step(
+    commands(0, 0, false, false, false, false, false, false, 1),
+  );
+  assert.equal(jumpingSimulation.snapshot().combatants[0].isGrounded, false);
+  assert.equal(jumpingSimulation.snapshot().combatants[0].isDashing, false);
+});
+
+test("a hit reaction interrupts an active dash", () => {
+  const attackDefinition = attack({
+    startupTicks: 0,
+    activeTicks: 2,
+    recoveryTicks: 1,
+    hitboxReach: 80,
+    reaction: reaction({ hitstunTicks: 3, knockbackSpeed: 60 }),
+  });
+  const simulation = createSimulation(
+    20,
+    80,
+    60,
+    attackDefinition,
+    attackDefinition,
+  );
+
+  simulation.step(
+    commands(0, 0, false, false, false, false, false, false, 1),
+  );
+  const hit = simulation.step(commands(0, 0, false, true));
+
+  assert.equal(hit[0]?.type, "attack-hit");
+  assert.equal(simulation.snapshot().combatants[0].isDashing, false);
+  assert.ok(simulation.snapshot().combatants[0].hitstunTicksRemaining > 0);
 });
 
 test("a neutral attack damages the target only during its active window", () => {
@@ -723,6 +930,7 @@ test("missing commands leave a combatant stationary", () => {
           neutralAttackPressed: false,
           blockHeld: false,
           jumpPressed: false,
+          dashPressed: 0,
         },
       ],
     ]),
@@ -745,6 +953,7 @@ test("commands for an unknown combatant are rejected", () => {
               neutralAttackPressed: false,
               blockHeld: false,
               jumpPressed: false,
+              dashPressed: 0,
             },
           ],
         ]),

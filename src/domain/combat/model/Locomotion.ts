@@ -10,7 +10,13 @@ export interface JumpConfig {
   readonly maxFallSpeed: number;
 }
 
-export type LocomotionState = "idle" | "walking" | "jumping";
+export interface DashConfig {
+  readonly speed: number;
+  readonly durationTicks: number;
+  readonly recoveryTicks: number;
+}
+
+export type LocomotionState = "idle" | "walking" | "jumping" | "dashing";
 
 export function validateMovementConfig(config: MovementConfig): void {
   if (!Number.isFinite(config.acceleration) || config.acceleration <= 0) {
@@ -33,5 +39,17 @@ export function validateJumpConfig(config: JumpConfig): void {
   }
   if (!Number.isFinite(config.maxFallSpeed) || config.maxFallSpeed <= 0) {
     throw new RangeError("Maximum fall speed must be finite and positive.");
+  }
+}
+
+export function validateDashConfig(config: DashConfig): void {
+  if (!Number.isFinite(config.speed) || config.speed <= 0) {
+    throw new RangeError("Dash speed must be finite and positive.");
+  }
+  if (!Number.isInteger(config.durationTicks) || config.durationTicks <= 0) {
+    throw new RangeError("Dash duration must be a positive number of ticks.");
+  }
+  if (!Number.isInteger(config.recoveryTicks) || config.recoveryTicks < 0) {
+    throw new RangeError("Dash recovery must be a non-negative number of ticks.");
   }
 }

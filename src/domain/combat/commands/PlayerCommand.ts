@@ -6,6 +6,7 @@ export interface PlayerCommand {
   readonly neutralAttackPressed: boolean;
   readonly blockHeld: boolean;
   readonly jumpPressed: boolean;
+  readonly dashPressed: HorizontalInput;
 }
 
 export type PlayerCommands = ReadonlyMap<CombatantId, PlayerCommand>;
@@ -15,4 +16,5 @@ export const NEUTRAL_COMMAND: PlayerCommand = Object.freeze({
   neutralAttackPressed: false,
   blockHeld: false,
   jumpPressed: false,
+  dashPressed: 0,
 });
