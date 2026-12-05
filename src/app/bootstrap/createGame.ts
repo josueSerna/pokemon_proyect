@@ -1,5 +1,5 @@
 import Phaser from "phaser";
-import { BootScene } from "../../presentation/phaser/scenes/BootScene";
+import { CombatScene } from "../../presentation/phaser/scenes/CombatScene";
 
 export function createGame(): Phaser.Game {
   return new Phaser.Game({
@@ -8,6 +8,6 @@ export function createGame(): Phaser.Game {
     width: 960,
     height: 540,
     backgroundColor: "#111827",
-    scene: [BootScene],
+    scene: [CombatScene],
   });
 }
